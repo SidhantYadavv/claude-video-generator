@@ -1,0 +1,151 @@
+import React, { useState } from 'react';
+
+const BottomBar = ({
+    prompt, setPrompt,
+    model, setModel,
+    ratio, setRatio,
+    duration, setDuration,
+    resolution, setResolution,
+    watermark, setWatermark,
+    isGenerating, onGenerate
+}) => {
+    const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+    const timeoutRef = React.useRef(null);
+
+    const openSettings = () => {
+        if (timeoutRef.current) clearTimeout(timeoutRef.current);
+        setIsSettingsOpen(true);
+    };
+
+    const closeSettings = () => {
+        timeoutRef.current = setTimeout(() => {
+            setIsSettingsOpen(false);
+        }, 500); // 500ms grace period
+    };
+
+    return (
+        <div className="absolute bottom-8 left-1/2 transform -translate-x-1/2 w-full max-w-4xl px-4 z-50">
+            {/* Main Bar Container */}
+            <div className="bg-brand-panel/90 backdrop-blur-md border border-gray-700 rounded-3xl p-2 flex flex-col shadow-2xl">
+
+                {/* Input Area */}
+                <div className="flex items-center w-full">
+                    {/* Media Upload Icon Placeholder */}
+                    <button className="p-3 text-gray-400 hover:text-white transition-colors">
+                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6">
+                            <path strokeLinecap="round" strokeLinejoin="round" d="m2.25 15.75 5.159-5.159a2.25 2.25 0 0 1 3.182 0l5.159 5.159m-1.5-1.5 1.409-1.409a2.25 2.25 0 0 1 3.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 0 0 1.5-1.5V6a1.5 1.5 0 0 0-1.5-1.5H3.75A1.5 1.5 0 0 0 2.25 6v12a1.5 1.5 0 0 0 1.5 1.5Zm10.5-11.25h.008v.008h-.008V8.25Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z" />
+                        </svg>
+                    </button>
+
+                    <input
+                        type="text"
+                        placeholder="What do you want to see..."
+                        className="flex-1 bg-transparent text-white placeholder-gray-500 px-4 py-3 outline-none text-lg"
+                        value={prompt}
+                        onChange={(e) => setPrompt(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && prompt.trim() && onGenerate(prompt)}
+                    />
+
+                    {/* Right Side Controls */}
+                    <div className="flex items-center gap-3 pr-2">
+                        {/* Settings Trigger with Hover Popup */}
+                        <div
+                            className="relative"
+                        >
+                            <button
+                                onMouseEnter={openSettings}
+                                onMouseLeave={closeSettings}
+                                className="bg-gray-800 hover:bg-gray-700 text-xs text-gray-300 px-3 py-1.5 rounded-full flex items-center gap-2 border border-gray-600 transition-colors"
+                            >
+                                <span>{model}</span>
+                                <span className="w-1 h-1 bg-gray-500 rounded-full"></span>
+                                <span>{ratio}</span>
+                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-3 h-3">
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" />
+                                </svg>
+                            </button>
+
+                            {/* Settings Popup */}
+                            {isSettingsOpen && (
+                                <div className="absolute bottom-full right-0 translate-y-2 pb-4 w-64 z-50 pointer-events-auto" onMouseEnter={openSettings} onMouseLeave={closeSettings}>
+                                    <div className="bg-brand-panel border border-gray-700 rounded-xl shadow-xl p-4 text-brand-text relative">
+                                        <div className="space-y-4">
+                                            {/* Model */}
+                                            <div>
+                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Model</label>
+                                                <select
+                                                    value={model} onChange={(e) => setModel(e.target.value)}
+                                                    className="w-full bg-brand-dark border border-gray-600 rounded p-1.5 text-xs text-white outline-none"
+                                                >
+                                                    <option>Veo 3.1</option>
+                                                    <option>Sora v2</option>
+                                                </select>
+                                            </div>
+                                            {/* Ratio */}
+                                            <div>
+                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Ratio</label>
+                                                <div className="flex gap-2 text-xs">
+                                                    {['16:9', '9:16', '1:1'].map(r => (
+                                                        <button
+                                                            key={r}
+                                                            onClick={() => setRatio(r)}
+                                                            className={`px-2 py-1 rounded ${ratio === r ? 'bg-brand-accent text-white' : 'bg-gray-700 text-gray-300'}`}
+                                                        >
+                                                            {r}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                            {/* Duration */}
+                                            <div>
+                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Duration: {duration}</label>
+                                                <input
+                                                    type="range" min="4" max="16" step="4"
+                                                    className="w-full accent-brand-accent h-1 bg-gray-700 rounded-lg appearance-none cursor-pointer"
+                                                    value={parseInt(duration)}
+                                                    onChange={(e) => setDuration(`${e.target.value}s`)}
+                                                />
+                                            </div>
+                                        </div>
+                                        {/* Arrow pointing down */}
+                                        <div className="absolute -bottom-2 right-8 w-4 h-4 bg-brand-panel border-r border-b border-gray-700 transform rotate-45"></div>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Generate Button */}
+                        <button
+                            onClick={() => prompt.trim() && onGenerate(prompt)}
+                            disabled={isGenerating || !prompt.trim()}
+                            className={`p-3 rounded-full transition-all ${isGenerating || !prompt.trim()
+                                ? 'bg-gray-800 text-gray-500 cursor-not-allowed'
+                                : 'bg-white text-black hover:scale-105 active:scale-95'
+                                }`}
+                        >
+                            {isGenerating ? (
+                                <svg className="animate-spin w-5 h-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                </svg>
+                            ) : (
+                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className="w-5 h-5">
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 10.5 12 3m0 0 7.5 7.5M12 3v18" />
+                                </svg>
+                            )}
+                        </button>
+                    </div>
+                </div>
+            </div>
+            <div className="text-center mt-2 text-xs text-gray-500">
+                <span>Draft Mode</span>
+                <span className="mx-2">•</span>
+                <span>{model}</span>
+                <span className="mx-2">•</span>
+                <span>{ratio}</span>
+            </div>
+        </div>
+    );
+};
+
+export default BottomBar;

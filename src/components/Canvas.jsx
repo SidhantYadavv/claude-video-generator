@@ -1,75 +1,53 @@
 import React from 'react';
 
-const Canvas = ({ videoUrl, isGenerating, error, lastRequest }) => {
-    const ratio = lastRequest?.ratio || '16:9';
-    const aspectClass = ratio === '9:16' ? 'aspect-[9/16]' : 'aspect-video';
-
+const Canvas = ({ videoUrl, generatedText, isGenerating, fullScreen }) => {
     return (
-        <div className="w-[70%] h-full bg-brand-dark p-8 flex flex-col text-brand-text">
-            <div className="mb-6 flex items-center space-x-2">
-                <span className="text-xl">✨</span>
-                <h2 className="text-lg font-semibold text-white">Explore Examples</h2>
-            </div>
+        <div className={`h-full bg-brand-dark flex flex-col items-center justify-center text-brand-text ${fullScreen ? 'w-full p-0' : 'w-[70%] p-8'}`}>
+            {!fullScreen && (
+                <div className="mb-6 flex items-center space-x-2 w-full max-w-4xl">
+                    <span className="text-xl">✨</span>
+                    <h2 className="text-lg font-semibold text-white">Explore Examples</h2>
+                </div>
+            )}
 
-            <div className="flex-1 flex justify-center items-center">
+            <div className="flex-1 flex justify-center items-center w-full">
                 {/* Aspect Ratio Container */}
-                <div className={`relative w-full max-w-4xl ${aspectClass} bg-black rounded-lg overflow-hidden shadow-2xl group`}>
-                    {!videoUrl ? (
-                        <>
-                            {/* Placeholder Image */}
-                            <img
-                                src="https://images.unsplash.com/photo-1514320291840-2e0a9bf2a9ae?q=80&w=2070&auto=format&fit=crop"
-                                alt="Example"
-                                className="w-full h-full object-cover opacity-80"
-                            />
+                <div className="relative w-full max-w-5xl aspect-video bg-black rounded-lg overflow-hidden shadow-2xl group transition-all duration-500">
+                    {/* Background Glow Effect */}
+                    <div className="absolute -inset-1 bg-gradient-to-r from-blue-600 to-purple-600 opacity-20 blur-xl group-hover:opacity-40 transition-opacity duration-1000"></div>
 
-                            {/* Play Button Overlay */}
-                            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                                <div className="w-16 h-16 bg-white/20 backdrop-blur-sm rounded-full flex items-center justify-center group-hover:bg-white/30 transition-all">
-                                    <div className="w-0 h-0 border-t-[10px] border-t-transparent border-l-[20px] border-l-white border-b-[10px] border-b-transparent ml-1"></div>
-                                </div>
-                            </div>
-
-                            {/* Prompt Overlay */}
-                            <div className="absolute bottom-0 left-0 right-0 p-6 bg-gradient-to-t from-black/80 to-transparent">
-                                <p className="text-white text-sm font-medium">
-                                    <span className="font-bold">Prompt:</span> Top-down shot, the camera rotates halfway around the stage, slowly pushing in...
-                                </p>
-                            </div>
-                        </>
+                    {isGenerating ? (
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/50 z-10">
+                            <div className="animate-spin rounded-full h-16 w-16 border-t-2 border-b-2 border-white"></div>
+                        </div>
+                    ) : videoUrl ? (
+                        <video
+                            src={videoUrl}
+                            controls
+                            autoPlay
+                            className="w-full h-full object-cover relative z-10"
+                        />
                     ) : (
-                        <>
-                            <video
-                                src={videoUrl}
-                                controls
-                                className="w-full h-full object-cover"
-                            />
-                            {lastRequest?.watermark && (
-                                <div className="absolute top-3 right-3 bg-black/70 text-xs text-white px-2 py-1 rounded">
-                                    Watermark
-                                </div>
-                            )}
-                            <div className="absolute bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-black/80 to-transparent">
-                                <p className="text-white text-xs">
-                                    <span className="font-semibold">Prompt:</span> {lastRequest?.prompt}
-                                </p>
+                        <div className="relative w-full h-full bg-black flex items-center justify-center">
+                            {/* Placeholder Text / Initial State */}
+                            <div className="text-center p-8 opacity-50">
+                                <p className="text-2xl font-light text-gray-500">Your vision starts here</p>
                             </div>
-                        </>
+                        </div>
                     )}
 
-                    {isGenerating && (
-                        <div className="absolute inset-0 flex items-center justify-center bg-black/70">
-                            <div className="text-sm text-white">Generating video...</div>
+                    {/* Prompt Overlay - Hide if empty logic handled by parent mostly, but we can show it here if we have generated text */}
+                    {generatedText && (
+                        <div className="absolute top-8 left-8 p-0 z-20 max-w-md pointer-events-none">
+                            <p className="text-gray-400 text-xs mb-1 font-bold tracking-widest uppercase">Describe</p>
+                            <p className="text-white text-2xl font-medium leading-relaxed drop-shadow-md">
+                                {generatedText.description}
+                            </p>
+                            <p className="text-white/60 text-lg mt-2">Decoding your mysterious request...</p>
                         </div>
                     )}
                 </div>
             </div>
-
-            {error && (
-                <div className="mt-4 text-sm text-red-300 bg-red-950/40 border border-red-800 rounded-lg p-3">
-                    {error}
-                </div>
-            )}
         </div>
     );
 };

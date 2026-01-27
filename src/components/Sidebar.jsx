@@ -4,24 +4,14 @@ const Sidebar = ({ onGenerate, isGenerating }) => {
     const [prompt, setPrompt] = useState('');
     const [model, setModel] = useState('Veo 3.1');
     const [ratio, setRatio] = useState('16:9');
-    const [durationSeconds, setDurationSeconds] = useState(8);
+    const [duration, setDuration] = useState('8s');
     const [resolution, setResolution] = useState('720p');
     const [promptEnhancement, setPromptEnhancement] = useState(false);
     const [watermark, setWatermark] = useState(true);
 
     const handleGenerate = () => {
-        if (!prompt.trim()) {
-            return;
-        }
-        onGenerate({
-            prompt: prompt.trim(),
-            model,
-            ratio,
-            durationSeconds,
-            resolution,
-            promptEnhancement,
-            watermark,
-        });
+        if (!prompt.trim()) return;
+        onGenerate(prompt);
     };
 
     return (
@@ -94,12 +84,10 @@ const Sidebar = ({ onGenerate, isGenerating }) => {
                     <div className="flex items-center space-x-2">
                         <input
                             type="range"
-                            min="4" max="8" step="2"
+                            min="4" max="16" step="4"
                             className="w-full accent-brand-accent h-1 bg-gray-700 rounded-lg appearance-none cursor-pointer"
-                            value={durationSeconds}
-                            onChange={(e) => setDurationSeconds(Number(e.target.value))}
                         />
-                        <span className="text-xs text-white">{durationSeconds}s</span>
+                        <span className="text-xs text-white">{duration}</span>
                     </div>
                 </div>
 
@@ -107,7 +95,7 @@ const Sidebar = ({ onGenerate, isGenerating }) => {
                 <div>
                     <label className="text-xs text-gray-400 block mb-2">Resolution</label>
                     <div className="flex space-x-4 text-sm">
-                        {['720p', '1080p', '4K'].map((res) => (
+                        {['720p', '1080p', '4k'].map((res) => (
                             <label key={res} className="flex items-center space-x-1 cursor-pointer">
                                 <input
                                     type="radio"
@@ -142,13 +130,16 @@ const Sidebar = ({ onGenerate, isGenerating }) => {
                     <span>Cost: 12 ⚡</span>
                 </div>
                 <button
-                    type="button"
                     onClick={handleGenerate}
                     disabled={isGenerating || !prompt.trim()}
-                    className="w-full bg-brand-accent hover:bg-indigo-600 disabled:bg-gray-700 disabled:cursor-not-allowed text-white font-semibold py-3 rounded-lg transition-colors flex justify-center items-center"
-                >
-                    <span className="mr-2">{isGenerating ? '⏳' : '▶'}</span>
-                    {isGenerating ? 'Generating...' : 'Generate Video'}
+                    className={`w-full bg-brand-accent hover:bg-indigo-600 text-white font-semibold py-3 rounded-lg transition-colors flex justify-center items-center ${isGenerating || !prompt.trim() ? 'opacity-50 cursor-not-allowed' : ''}`}>
+                    {isGenerating ? (
+                        <span className="mr-2">Creating...</span>
+                    ) : (
+                        <>
+                            <span className="mr-2">▶</span> Generate Video
+                        </>
+                    )}
                 </button>
             </div>
 

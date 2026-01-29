@@ -1,5 +1,6 @@
 import React from 'react';
-import { Routes, Route } from 'react-router-dom';
+import { Routes, Route, Navigate } from 'react-router-dom';
+import { SignIn, SignUp, SignedIn, SignedOut, RedirectToSignIn } from '@clerk/clerk-react';
 import LandingPage from './components/LandingPage';
 import Studio from './components/Studio';
 
@@ -7,7 +8,39 @@ function App() {
   return (
     <Routes>
       <Route path="/" element={<LandingPage />} />
-      <Route path="/create" element={<Studio />} />
+
+      {/* Protected Studio Route */}
+      <Route
+        path="/create"
+        element={
+          <>
+            <SignedIn>
+              <Studio />
+            </SignedIn>
+            <SignedOut>
+              <RedirectToSignIn />
+            </SignedOut>
+          </>
+        }
+      />
+
+      {/* Auth Routes */}
+      <Route
+        path="/sign-in/*"
+        element={
+          <div className="min-h-screen flex items-center justify-center bg-brand-dark text-white">
+            <SignIn routing="path" path="/sign-in" signUpUrl="/sign-up" forceRedirectUrl="/create" />
+          </div>
+        }
+      />
+      <Route
+        path="/sign-up/*"
+        element={
+          <div className="min-h-screen flex items-center justify-center bg-brand-dark text-white">
+            <SignUp routing="path" path="/sign-up" signInUrl="/sign-in" forceRedirectUrl="/create" />
+          </div>
+        }
+      />
     </Routes>
   );
 }

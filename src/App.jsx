@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { useAuth } from '@clerk/clerk-react';
+import { useNavigate } from 'react-router-dom';
 import Sidebar from './components/Sidebar';
 import Canvas from './components/Canvas';
 
@@ -7,6 +9,8 @@ function App() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState('');
   const [lastRequest, setLastRequest] = useState(null);
+  const { isLoaded, isSignedIn } = useAuth();
+  const navigate = useNavigate();
 
   useEffect(() => {
     return () => {
@@ -25,6 +29,15 @@ function App() {
     promptEnhancement,
     watermark,
   }) => {
+    if (!isLoaded) {
+      return;
+    }
+
+    if (!isSignedIn) {
+      navigate('/sign-in');
+      return;
+    }
+
     const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
     const veoModelId =
       import.meta.env.VITE_VEO_MODEL_ID || 'veo-2.0-generate-001';
@@ -51,21 +64,21 @@ function App() {
       watermark,
     });
 
-    const enhancedPrompt = promptEnhancement
-      ? `${prompt}\n\nCinematic, high fidelity, natural lighting, smooth camera motion, rich detail.`
-      : prompt;
-
-    const parameters = {
-      aspectRatio: ratio === 'Auto' ? undefined : ratio,
-      durationSeconds,
-      resolution,
-    };
-
-    const cleanedParameters = Object.fromEntries(
-      Object.entries(parameters).filter(([, value]) => value !== undefined)
-    );
-
     try {
+      const enhancedPrompt = promptEnhancement
+        ? `${prompt}\n\nCinematic, high fidelity, natural lighting, smooth camera motion, rich detail.`
+        : prompt;
+
+      const parameters = {
+        aspectRatio: ratio === 'Auto' ? undefined : ratio,
+        durationSeconds,
+        resolution,
+      };
+
+      const cleanedParameters = Object.fromEntries(
+        Object.entries(parameters).filter(([, value]) => value !== undefined)
+      );
+
       const baseUrl = 'https://generativelanguage.googleapis.com/v1beta';
       const startResponse = await fetch(
         `${baseUrl}/models/${modelId}:predictLongRunning`,

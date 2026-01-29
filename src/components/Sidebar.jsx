@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
+import { SignedIn, SignedOut, SignInButton, UserButton } from '@clerk/clerk-react';
 
 const Sidebar = ({ onGenerate, isGenerating }) => {
     const [prompt, setPrompt] = useState('');
     const [model, setModel] = useState('Veo 3.1');
     const [ratio, setRatio] = useState('16:9');
-    const [durationSeconds, setDurationSeconds] = useState(8);
+    const [durationSeconds, setDurationSeconds] = useState(4);
     const [resolution, setResolution] = useState('720p');
     const [promptEnhancement, setPromptEnhancement] = useState(false);
     const [watermark, setWatermark] = useState(true);
@@ -26,8 +27,29 @@ const Sidebar = ({ onGenerate, isGenerating }) => {
 
     return (
         <div className="w-[30%] h-full bg-brand-panel border-r border-gray-800 p-6 flex flex-col overflow-y-auto text-brand-text">
-            <div className="mb-6">
+            <div className="mb-6 flex items-center justify-between">
                 <h1 className="text-xl font-bold text-white">Text to Video</h1>
+                <div className="flex items-center">
+                    <SignedOut>
+                        <SignInButton mode="modal">
+                            <button
+                                type="button"
+                                className="text-xs font-semibold text-white bg-brand-accent px-3 py-2 rounded-lg hover:bg-indigo-600 transition-colors"
+                            >
+                                Sign In
+                            </button>
+                        </SignInButton>
+                    </SignedOut>
+                    <SignedIn>
+                        <UserButton
+                            appearance={{
+                                elements: {
+                                    userButtonAvatarBox: 'w-8 h-8',
+                                },
+                            }}
+                        />
+                    </SignedIn>
+                </div>
             </div>
 
             {/* Prompt Section */}

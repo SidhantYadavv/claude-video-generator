@@ -1,52 +1,95 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 
-const Canvas = ({ videoUrl, generatedText, isGenerating, fullScreen }) => {
-    return (
-        <div className={`h-full bg-brand-dark flex flex-col items-center justify-center text-brand-text ${fullScreen ? 'w-full p-0' : 'w-[70%] p-8'}`}>
-            {!fullScreen && (
-                <div className="mb-6 flex items-center space-x-2 w-full max-w-4xl">
-                    <span className="text-xl">✨</span>
-                    <h2 className="text-lg font-semibold text-white">Explore Examples</h2>
+const Canvas = ({ messages = [], fullScreen }) => {
+    const scrollRef = useRef(null);
+
+    // Auto-scroll to bottom of messages
+    useEffect(() => {
+        if (scrollRef.current) {
+            scrollRef.current.scrollTo({
+                top: scrollRef.current.scrollHeight,
+                behavior: 'smooth'
+            });
+        }
+    }, [messages]);
+
+    if (messages.length === 0) {
+        return (
+            <div className="h-full w-full bg-brand-dark flex flex-col items-center justify-center text-brand-text">
+                <div className="text-center p-8 opacity-50">
+                    <div className="w-24 h-24 bg-gradient-to-tr from-blue-600/20 to-purple-600/20 rounded-full flex items-center justify-center mx-auto mb-6 blur-md animate-pulse"></div>
+                    <p className="text-3xl font-light text-gray-400 mb-2">Start your story</p>
+                    <p className="text-gray-500 font-medium">Type a prompt below to generate your first video</p>
                 </div>
-            )}
+            </div>
+        );
+    }
 
-            <div className="flex-1 flex justify-center items-center w-full">
-                {/* Aspect Ratio Container */}
-                <div className="relative w-full max-w-5xl aspect-video bg-black rounded-lg overflow-hidden shadow-2xl group transition-all duration-500">
-                    {/* Background Glow Effect */}
-                    <div className="absolute -inset-1 bg-gradient-to-r from-blue-600 to-purple-600 opacity-20 blur-xl group-hover:opacity-40 transition-opacity duration-1000"></div>
-
-                    {isGenerating ? (
-                        <div className="absolute inset-0 flex items-center justify-center bg-black/50 z-10">
-                            <div className="animate-spin rounded-full h-16 w-16 border-t-2 border-b-2 border-white"></div>
-                        </div>
-                    ) : videoUrl ? (
-                        <video
-                            src={videoUrl}
-                            controls
-                            autoPlay
-                            className="w-full h-full object-cover relative z-10"
-                        />
-                    ) : (
-                        <div className="relative w-full h-full bg-black flex items-center justify-center">
-                            {/* Placeholder Text / Initial State */}
-                            <div className="text-center p-8 opacity-50">
-                                <p className="text-2xl font-light text-gray-500">Your vision starts here</p>
+    return (
+        <div
+            ref={scrollRef}
+            className="h-full w-full bg-brand-dark overflow-y-auto overflow-x-hidden pt-24 pb-40 px-4 md:px-20 lg:px-40 scroll-smooth"
+        >
+            <div className="max-w-4xl mx-auto space-y-12 pb-20">
+                {messages.map((msg, index) => (
+                    <div key={msg.id} className="group animate-in fade-in slide-in-from-bottom-8 duration-700 ease-out">
+                        {/* Prompt Header */}
+                        <div className="flex items-start gap-3 mb-4">
+                            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center flex-shrink-0 shadow-lg text-sm">
+                                ✨
+                            </div>
+                            <div className="flex-1">
+                                <div className="flex items-center gap-2 mb-0.5">
+                                    <span className="font-bold text-gray-300 text-sm">You</span>
+                                    <span className="text-[10px] text-gray-500">{msg.timestamp}</span>
+                                </div>
+                                <p className="text-white text-lg font-medium leading-relaxed">
+                                    {msg.prompt}
+                                </p>
                             </div>
                         </div>
-                    )}
 
-                    {/* Prompt Overlay - Hide if empty logic handled by parent mostly, but we can show it here if we have generated text */}
-                    {generatedText && (
-                        <div className="absolute top-8 left-8 p-0 z-20 max-w-md pointer-events-none">
-                            <p className="text-gray-400 text-xs mb-1 font-bold tracking-widest uppercase">Describe</p>
-                            <p className="text-white text-2xl font-medium leading-relaxed drop-shadow-md">
-                                {generatedText.description}
-                            </p>
-                            <p className="text-white/60 text-lg mt-2">Decoding your mysterious request...</p>
+                        {/* Video / Loading State Container */}
+                        <div className="relative w-full max-w-3xl aspect-video bg-black rounded-xl overflow-hidden shadow-2xl border border-gray-800/50 group-hover:border-indigo-500/30 transition-all duration-500 mx-auto">
+                            {/* Background Glow */}
+                            <div className="absolute -inset-1 bg-gradient-to-r from-blue-600 to-purple-600 opacity-0 blur-xl group-hover:opacity-10 transition-opacity duration-1000"></div>
+
+                            {msg.isGenerating ? (
+                                <div className="absolute inset-0 flex flex-col items-center justify-center bg-brand-panel/40 backdrop-blur-sm z-10">
+                                    <div className="relative w-12 h-12 mb-3">
+                                        <div className="absolute inset-0 rounded-full border-2 border-white/5 border-t-indigo-500 animate-spin"></div>
+                                        <div className="absolute inset-2 rounded-full border-2 border-white/5 border-b-purple-500 animate-spin-slow"></div>
+                                    </div>
+                                    <div className="flex flex-col items-center gap-1">
+                                        <span className="text-[10px] font-medium tracking-widest uppercase opacity-40">Synthesizing</span>
+                                    </div>
+                                </div>
+                            ) : msg.videoUrl ? (
+                                <div className="relative w-full h-full group/video">
+                                    <video
+                                        src={msg.videoUrl}
+                                        controls
+                                        autoPlay={index === messages.length - 1}
+                                        className="w-full h-full object-cover relative z-10"
+                                    />
+                                    {msg.generatedText && (
+                                        <div className="absolute bottom-4 left-4 right-4 p-3 z-20 pointer-events-none bg-black/40 backdrop-blur-md rounded-lg opacity-0 group-hover/video:opacity-100 transition-opacity duration-500 border border-white/5">
+                                            <p className="text-white text-xs font-medium leading-snug">
+                                                {msg.generatedText.description}
+                                            </p>
+                                        </div>
+                                    )}
+                                </div>
+                            ) : msg.error ? (
+                                <div className="absolute inset-0 flex flex-col items-center justify-center bg-red-950/20 text-center p-6">
+                                    <div className="w-10 h-10 bg-red-500/20 rounded-full flex items-center justify-center text-red-500 mb-3 text-lg">⚠️</div>
+                                    <p className="text-red-400 text-sm font-medium">{msg.error}</p>
+                                    <button className="mt-3 text-[10px] font-bold uppercase tracking-widest text-white/50 hover:text-white transition-colors">Retry</button>
+                                </div>
+                            ) : null}
                         </div>
-                    )}
-                </div>
+                    </div>
+                ))}
             </div>
         </div>
     );

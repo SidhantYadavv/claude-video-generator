@@ -10,7 +10,7 @@ export const generateVideo = async (prompt) => {
     try {
         // Use Gemini 1.5 Flash to generate a creative description/title for the video
         // This proves the API key is working and the prompt is being processed
-        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp:generateContent?key=${apiKey}`, {
+        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',

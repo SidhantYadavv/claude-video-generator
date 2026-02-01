@@ -3,7 +3,7 @@ import Canvas from './Canvas';
 import BottomBar from './BottomBar';
 import { generateVideo } from '../services/api';
 import { useLocation } from 'react-router-dom';
-import { useAuth } from '@clerk/clerk-react';
+import { useAuth, useClerk } from '@clerk/clerk-react';
 
 function Studio() {
     const [chats, setChats] = useState([
@@ -23,7 +23,8 @@ function Studio() {
     const [duration, setDuration] = useState('4s');
     const [resolution, setResolution] = useState('720p');
     const [watermark, setWatermark] = useState(true);
-    const { getToken } = useAuth();
+    const { getToken, isSignedIn } = useAuth();
+    const { openSignIn } = useClerk();
 
     const location = useLocation();
 
@@ -42,6 +43,11 @@ function Studio() {
 
     const onGenerate = async (promptToUse) => {
         if (!promptToUse.trim()) return;
+
+        if (!isSignedIn) {
+            openSignIn();
+            return;
+        }
 
         const newMessage = {
             id: Date.now(),
@@ -112,12 +118,12 @@ function Studio() {
     };
 
     useEffect(() => {
-        if (location.state?.prompt) {
+        if (location.state?.prompt && isSignedIn) {
             const initialPrompt = location.state.prompt;
             onGenerate(initialPrompt);
             window.history.replaceState({}, document.title)
         }
-    }, [location.state]);
+    }, [location.state, isSignedIn]);
 
     return (
         <div className="relative w-full h-screen bg-brand-dark text-white font-sans overflow-hidden flex flex-col">

@@ -18,7 +18,7 @@ function App() {
               <Studio />
             </SignedIn>
             <SignedOut>
-              <RedirectToSignIn />
+              <Navigate to="/sign-in" replace />
             </SignedOut>
           </>
         }

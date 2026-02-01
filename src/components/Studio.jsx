@@ -3,6 +3,7 @@ import Canvas from './Canvas';
 import BottomBar from './BottomBar';
 import { generateVideo } from '../services/api';
 import { useLocation } from 'react-router-dom';
+import { useAuth } from '@clerk/clerk-react';
 
 function Studio() {
     const [chats, setChats] = useState([
@@ -19,9 +20,10 @@ function Studio() {
     const [prompt, setPrompt] = useState('');
     const [model, setModel] = useState('Veo 3.1');
     const [ratio, setRatio] = useState('16:9');
-    const [duration, setDuration] = useState('8s');
+    const [duration, setDuration] = useState('4s');
     const [resolution, setResolution] = useState('720p');
     const [watermark, setWatermark] = useState(true);
+    const { getToken } = useAuth();
 
     const location = useLocation();
 
@@ -66,7 +68,16 @@ function Studio() {
         setPrompt('');
 
         try {
-            const result = await generateVideo(promptToUse);
+            const result = await generateVideo({
+                prompt: promptToUse,
+                model,
+                ratio,
+                durationSeconds: parseInt(duration, 10),
+                resolution,
+                promptEnhancement: false,
+                watermark,
+                getToken,
+            });
             setChats(prev => prev.map(chat => {
                 if (chat.id === currentChatId) {
                     return {

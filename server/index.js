@@ -112,27 +112,41 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
     }
 
     let operation = null;
-    for (let attempt = 0; attempt < 60; attempt += 1) {
+    // Increase polling to 100 attempts * 3s = 300s (5 minutes) to match server timeout
+    for (let attempt = 0; attempt < 100; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 3000));
-      const statusResponse = await fetch(`${baseUrl}/${operationName}`, {
-        headers: {
-          'x-goog-api-key': apiKey,
-        },
-      });
+      
+      try {
+        const statusResponse = await fetch(`${baseUrl}/${operationName}`, {
+          headers: {
+            'x-goog-api-key': apiKey,
+          },
+        });
 
-      if (!statusResponse.ok) {
-        const statusBody = await statusResponse.text();
-        throw new Error(`Veo status failed: ${statusResponse.status} ${statusBody}`);
-      }
+        if (!statusResponse.ok) {
+          const statusBody = await statusResponse.text();
+          console.warn(`Veo status check failed (attempt ${attempt + 1}): ${statusResponse.status} ${statusBody}`);
+          // Don't throw immediately on transient 5xx errors, maybe continue?
+          // But for now, we'll let it throw if it's a hard error, or maybe just log and retry next loop
+          if (statusResponse.status >= 500) continue; 
+          throw new Error(`Veo status failed: ${statusResponse.status} ${statusBody}`);
+        }
 
-      operation = await statusResponse.json();
-      if (operation.done) {
-        break;
+        operation = await statusResponse.json();
+        if (operation.done) {
+          break;
+        }
+      } catch (pollError) {
+        console.warn(`Polling error (attempt ${attempt + 1}):`, pollError);
+        // Continue polling unless it's a critical error? 
+        // If we throw here, we abort the whole generation. 
+        // Better to tolerate a few network blips.
+        if (attempt > 90) throw pollError; // Give up if we are near the end
       }
     }
 
     if (!operation?.done) {
-      throw new Error('Video generation timed out. Please try again.');
+      throw new Error('Video generation timed out after 5 minutes. Please try again.');
     }
 
     const sample =
@@ -168,11 +182,12 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
         error: error instanceof Error ? error.message : 'Unknown error',
       });
     }
+    console.error('Generation Error:', error);
     res.status(500).send(error instanceof Error ? error.message : 'Unknown error');
   }
 });
 
-app.listen(port, async () => {
+const server = app.listen(port, async () => {
   try {
     await ensureSchema();
     console.log(`API server running on http://localhost:${port}`);
@@ -180,3 +195,6 @@ app.listen(port, async () => {
     console.error('Failed to initialize database schema', error);
   }
 });
+
+// Set server timeout to 5 minutes (300,000 ms) to allow for long video generation
+server.setTimeout(300000);

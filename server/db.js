@@ -1,11 +1,49 @@
 import { Pool } from 'pg';
+import { GoogleAuth } from 'google-auth-library';
+import { URL } from 'url';
 
 const shouldUseSsl = process.env.PGSSL === 'true';
+const useIamAuth = process.env.USE_IAM_AUTH === 'true';
 
-export const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
+// Parse DATABASE_URL manually to ensure explicit config properties take precedence
+const dbUrl = new URL(process.env.DATABASE_URL);
+
+const config = {
+  user: decodeURIComponent(dbUrl.username),
+  host: dbUrl.hostname,
+  database: dbUrl.pathname.split('/')[1],
+  port: dbUrl.port,
   ssl: shouldUseSsl ? { rejectUnauthorized: false } : false,
-});
+};
+
+// If using IAM Auth, we override the password with a dynamic token fetcher
+if (useIamAuth) {
+  const auth = new GoogleAuth({
+    scopes: ['https://www.googleapis.com/auth/sqlservice.admin'],
+  });
+
+  config.password = async () => {
+    try {
+      // Use the high-level getAccessToken method which simplifies retrieval
+      const token = await auth.getAccessToken();
+      
+      if (!token) {
+         console.error('CRITICAL: GoogleAuth returned an empty token.');
+         throw new Error('GoogleAuth returned empty token');
+      }
+
+      // console.log('DEBUG: IAM Token generated successfully');
+      return token;
+    } catch (err) {
+      console.error('Failed to generate IAM token:', err);
+      throw err;
+    }
+  };
+} else if (dbUrl.password) {
+  config.password = decodeURIComponent(dbUrl.password);
+}
+
+export const pool = new Pool(config);
 
 export async function ensureSchema() {
   await pool.query(`

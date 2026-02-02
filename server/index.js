@@ -3,6 +3,7 @@ import express from 'express';
 import cors from 'cors';
 import { clerkMiddleware, clerkClient, requireAuth, getAuth } from '@clerk/express';
 import { GoogleAuth } from 'google-auth-library';
+import { Storage } from '@google-cloud/storage';
 import {
   createGenerateRequest,
   ensureSchema,
@@ -168,13 +169,32 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
       throw new Error('Video generation timed out after 5 minutes. Please try again.');
     }
 
+    const responsePayload = operation?.response ?? operation?.result ?? null;
+    if (!responsePayload) {
+      console.warn('Vertex operation response missing payload:', JSON.stringify(operation));
+    } else {
+      console.log('Vertex operation response payload keys:', Object.keys(responsePayload));
+    }
+
+    if (responsePayload?.videos) {
+      console.log('Vertex videos payload:', JSON.stringify(responsePayload.videos));
+    }
+
     const sample =
-      operation.response?.generatedVideos?.[0] ??
-      operation.response?.generatedSamples?.[0] ??
-      operation.response?.generateVideoResponse?.generatedVideos?.[0] ??
-      operation.response?.generateVideoResponse?.generatedSamples?.[0];
-    const videoUri = sample?.video?.uri;
-    const videoBytes = sample?.video?.bytesBase64Encoded;
+      responsePayload?.videos?.[0] ??
+      responsePayload?.generatedVideos?.[0] ??
+      responsePayload?.generatedSamples?.[0] ??
+      responsePayload?.generateVideoResponse?.generatedVideos?.[0] ??
+      responsePayload?.generateVideoResponse?.generatedSamples?.[0];
+
+    const videoUri =
+      sample?.gcsUri ??
+      sample?.uri ??
+      sample?.video?.uri ??
+      sample?.video?.gcsUri;
+    const videoBytes =
+      sample?.bytesBase64Encoded ??
+      sample?.video?.bytesBase64Encoded;
 
     if (videoBytes) {
       const buffer = Buffer.from(videoBytes, 'base64');
@@ -189,10 +209,37 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
       throw new Error('Video URI missing in response.');
     }
 
+    console.log(`Vertex output URI: ${videoUri}`);
+
     if (videoUri.startsWith('gs://')) {
-      throw new Error(
-        'Vertex AI returned a GCS URI. Set VERTEX_OUTPUT_GCS_URI to a bucket you can access and download from GCS, or remove it to return bytes directly.'
-      );
+      const match = videoUri.match(/^gs:\/\/([^/]+)\/(.+)$/);
+      if (!match) {
+        throw new Error(`Invalid GCS URI: ${videoUri}`);
+      }
+
+      const [, bucketName, objectPath] = match;
+      const storage = new Storage();
+      const file = storage.bucket(bucketName).file(objectPath);
+      const [metadata] = await file.getMetadata();
+
+      await markGenerateSuccess({ requestId, operationName });
+
+      res.setHeader('Content-Type', metadata.contentType || 'video/mp4');
+      if (metadata.size) {
+        res.setHeader('Content-Length', String(metadata.size));
+      }
+
+      file.createReadStream()
+        .on('error', (streamError) => {
+          console.error('GCS download error:', streamError);
+          if (!res.headersSent) {
+            res.status(500).send('Failed to download video from GCS.');
+          } else {
+            res.destroy(streamError);
+          }
+        })
+        .pipe(res);
+      return;
     }
 
     const videoResponse = await fetch(videoUri, {

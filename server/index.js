@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import { clerkMiddleware, clerkClient, requireAuth, getAuth } from '@clerk/express';
+import { GoogleAuth } from 'google-auth-library';
 import {
   createGenerateRequest,
   ensureSchema,
@@ -36,16 +37,19 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
     return;
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
-  const veoModelId = process.env.VEO_MODEL_ID || 'veo-2.0-generate-001';
-  if (!apiKey) {
-    res.status(500).send('Missing GEMINI_API_KEY on server.');
+  const projectId = process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT;
+  const location = process.env.GCP_LOCATION || 'us-central1';
+  const veoModelId = process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-fast-generate-001';
+  const outputStorageUri = process.env.VERTEX_OUTPUT_GCS_URI;
+
+  if (!projectId) {
+    res.status(500).send('Missing GCP_PROJECT_ID (or GOOGLE_CLOUD_PROJECT) on server.');
     return;
   }
 
   const modelId = model === 'Veo 3.1' ? veoModelId : null;
   if (!modelId) {
-    res.status(400).send('Selected model is not supported by the Gemini Veo API.');
+    res.status(400).send('Selected model is not supported by the Vertex AI Veo API.');
     return;
   }
 
@@ -84,21 +88,33 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
       Object.entries(parameters).filter(([, value]) => value !== undefined)
     );
 
-    const baseUrl = 'https://generativelanguage.googleapis.com/v1beta';
-    const startResponse = await fetch(
-      `${baseUrl}/models/${modelId}:predictLongRunning`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
+    const auth = new GoogleAuth({
+      scopes: ['https://www.googleapis.com/auth/cloud-platform'],
+    });
+    const authClient = await auth.getClient();
+    const accessTokenResponse = await authClient.getAccessToken();
+    const accessToken =
+      typeof accessTokenResponse === 'string' ? accessTokenResponse : accessTokenResponse?.token;
+
+    if (!accessToken) {
+      throw new Error('Unable to obtain Google Cloud access token for Vertex AI.');
+    }
+
+    const baseUrl = `https://${location}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${location}/publishers/google/models/${modelId}`;
+    const startResponse = await fetch(`${baseUrl}:predictLongRunning`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json; charset=utf-8',
+      },
+      body: JSON.stringify({
+        instances: [{ prompt: enhancedPrompt }],
+        parameters: {
+          ...cleanedParameters,
+          ...(outputStorageUri ? { storageUri: outputStorageUri } : {}),
         },
-        body: JSON.stringify({
-          instances: [{ prompt: enhancedPrompt }],
-          parameters: cleanedParameters,
-        }),
-      }
-    );
+      }),
+    });
 
     if (!startResponse.ok) {
       const errorBody = await startResponse.text();
@@ -117,10 +133,13 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
       await new Promise((resolve) => setTimeout(resolve, 3000));
       
       try {
-        const statusResponse = await fetch(`${baseUrl}/${operationName}`, {
+        const statusResponse = await fetch(`${baseUrl}:fetchPredictOperation`, {
+          method: 'POST',
           headers: {
-            'x-goog-api-key': apiKey,
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json; charset=utf-8',
           },
+          body: JSON.stringify({ operationName }),
         });
 
         if (!statusResponse.ok) {
@@ -150,17 +169,35 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
     }
 
     const sample =
-      operation.response?.generateVideoResponse?.generatedSamples?.[0] ??
-      operation.response?.generatedVideos?.[0];
+      operation.response?.generatedVideos?.[0] ??
+      operation.response?.generatedSamples?.[0] ??
+      operation.response?.generateVideoResponse?.generatedVideos?.[0] ??
+      operation.response?.generateVideoResponse?.generatedSamples?.[0];
     const videoUri = sample?.video?.uri;
+    const videoBytes = sample?.video?.bytesBase64Encoded;
+
+    if (videoBytes) {
+      const buffer = Buffer.from(videoBytes, 'base64');
+      await markGenerateSuccess({ requestId, operationName });
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Content-Length', String(buffer.byteLength));
+      res.send(buffer);
+      return;
+    }
 
     if (!videoUri) {
       throw new Error('Video URI missing in response.');
     }
 
+    if (videoUri.startsWith('gs://')) {
+      throw new Error(
+        'Vertex AI returned a GCS URI. Set VERTEX_OUTPUT_GCS_URI to a bucket you can access and download from GCS, or remove it to return bytes directly.'
+      );
+    }
+
     const videoResponse = await fetch(videoUri, {
       headers: {
-        'x-goog-api-key': apiKey,
+        Authorization: `Bearer ${accessToken}`,
       },
     });
 

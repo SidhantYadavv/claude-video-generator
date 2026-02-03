@@ -5,22 +5,50 @@ const LandingPage = () => {
     const [prompt, setPrompt] = useState('');
     const navigate = useNavigate();
 
+
+    const [currentImageIndex, setCurrentImageIndex] = useState(0);
+    const backgroundImages = [
+        "https://images.unsplash.com/photo-1492144534655-ae79c964c9d7?q=80&w=3483&auto=format&fit=crop", // Snowy mountain range 1
+        "https://images.unsplash.com/photo-1544198365-f5d60b6d8190?q=80&w=3540&auto=format&fit=crop", // Majestic peaks
+        "https://images.unsplash.com/photo-1483921020237-2ff51e8e4b22?q=80&w=3540&auto=format&fit=crop"  // Snow covered landscape
+    ];
+
+    React.useEffect(() => {
+        const interval = setInterval(() => {
+            setCurrentImageIndex((prev) => (prev + 1) % backgroundImages.length);
+        }, 5000); // Change every 5 seconds
+        return () => clearInterval(interval);
+    }, []);
+
     const handleKeyDown = (e) => {
         if (e.key === 'Enter' && prompt.trim()) {
-            navigate('/create', { state: { prompt } });
+            // Use query params to persist prompt through login redirect
+            navigate(`/create?prompt=${encodeURIComponent(prompt)}`);
+        }
+    };
+
+    const handleGenerate = () => {
+        if (prompt.trim()) {
+            navigate(`/create?prompt=${encodeURIComponent(prompt)}`);
         }
     };
 
     return (
         <div className="relative min-h-screen w-full bg-black text-white font-sans overflow-hidden">
-            {/* Background - Simulating a cinematic video background with an image/gradient for now */}
+            {/* Background Carousel */}
             <div className="absolute inset-0 z-0">
-                <img
-                    src="https://cdn.lumaalabs.com/assets/dream_machine/dream_machine_hero.jpg" // Fallback or use a nice dark placeholder if this fails
-                    alt="Background"
-                    className="w-full h-full object-cover opacity-60"
-                    onError={(e) => { e.target.style.display = 'none'; e.target.parentElement.style.backgroundColor = '#1a1a1a' }}
-                />
+                {backgroundImages.map((img, index) => (
+                    <div
+                        key={img}
+                        className={`absolute inset-0 transition-opacity duration-1000 ease-in-out ${index === currentImageIndex ? 'opacity-60' : 'opacity-0'}`}
+                    >
+                        <img
+                            src={img}
+                            alt={`Background ${index + 1}`}
+                            className="w-full h-full object-cover"
+                        />
+                    </div>
+                ))}
                 <div className="absolute inset-0 bg-gradient-to-t from-black via-black/40 to-transparent" />
             </div>
 
@@ -38,7 +66,10 @@ const LandingPage = () => {
                     <a href="#" className="hover:text-white transition-colors">RESEARCH</a>
                 </div>
                 <div>
-                    <button className="bg-white text-black px-5 py-2 rounded-full font-semibold text-sm hover:bg-gray-200 transition-colors">
+                    <button
+                        onClick={() => navigate('/sign-in')}
+                        className="bg-white text-black px-5 py-2 rounded-full font-semibold text-sm hover:bg-gray-200 transition-colors"
+                    >
                         SIGN IN
                     </button>
                 </div>
@@ -69,7 +100,7 @@ const LandingPage = () => {
                             autoFocus
                         />
                         <button
-                            onClick={() => prompt.trim() && navigate('/create', { state: { prompt } })}
+                            onClick={handleGenerate}
                             className="bg-white text-black p-3 rounded-full hover:bg-gray-200 transition-transform hover:scale-105 active:scale-95 ml-2"
                         >
                             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className="w-5 h-5">

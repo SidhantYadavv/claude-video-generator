@@ -29,7 +29,12 @@ function App() {
         path="/sign-in/*"
         element={
           <div className="min-h-screen flex items-center justify-center bg-brand-dark text-white">
-            <SignIn routing="path" path="/sign-in" signUpUrl="/sign-up" forceRedirectUrl="/create" />
+            <SignIn
+              routing="path"
+              path="/sign-in"
+              signUpUrl="/sign-up"
+              fallbackRedirectUrl="/create"
+            />
           </div>
         }
       />
@@ -37,7 +42,12 @@ function App() {
         path="/sign-up/*"
         element={
           <div className="min-h-screen flex items-center justify-center bg-brand-dark text-white">
-            <SignUp routing="path" path="/sign-up" signInUrl="/sign-in" forceRedirectUrl="/create" />
+            <SignUp
+              routing="path"
+              path="/sign-up"
+              signInUrl="/sign-in"
+              fallbackRedirectUrl="/create"
+            />
           </div>
         }
       />

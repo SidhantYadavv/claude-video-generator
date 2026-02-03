@@ -1,6 +1,6 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter } from 'react-router-dom'
+import { BrowserRouter, useNavigate } from 'react-router-dom'
 import { ClerkProvider } from '@clerk/clerk-react'
 import './index.css'
 import App from './App.jsx'
@@ -11,12 +11,48 @@ if (!clerkPublishableKey) {
   console.error('Missing VITE_CLERK_PUBLISHABLE_KEY in .env');
 }
 
-createRoot(document.getElementById('root')).render(
-  <StrictMode>
-    <ClerkProvider publishableKey={clerkPublishableKey} afterSignOutUrl="/">
-      <BrowserRouter>
-        <App />
-      </BrowserRouter>
+const ClerkWithRoutes = () => {
+  const navigate = useNavigate();
+
+  return (
+    <ClerkProvider
+      publishableKey={clerkPublishableKey}
+      navigate={(to) => navigate(to)}
+      signInUrl="/sign-in"
+      signUpUrl="/sign-up"
+      afterSignOutUrl="/"
+    >
+      <App />
     </ClerkProvider>
-  </StrictMode>,
-)
+  );
+};
+
+if (!clerkPublishableKey) {
+  const errorMsg = 'Missing VITE_CLERK_PUBLISHABLE_KEY in .env';
+  console.error(errorMsg);
+  createRoot(document.getElementById('root')).render(
+    <div style={{
+      display: 'flex',
+      justifyContent: 'center',
+      alignItems: 'center',
+      height: '100vh',
+      backgroundColor: '#0f0f0f',
+      color: '#ff4444',
+      fontFamily: 'sans-serif',
+      flexDirection: 'column',
+      gap: '20px'
+    }}>
+      <h1>Configuration Error</h1>
+      <p>{errorMsg}</p>
+      <p style={{ color: '#888' }}>Please add your Clerk Publishable Key to the .env file.</p>
+    </div>
+  );
+} else {
+  createRoot(document.getElementById('root')).render(
+    <StrictMode>
+      <BrowserRouter>
+        <ClerkWithRoutes />
+      </BrowserRouter>
+    </StrictMode>,
+  )
+}

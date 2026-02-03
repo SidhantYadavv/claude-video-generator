@@ -64,6 +64,24 @@ const Canvas = ({ messages = [], fullScreen }) => {
                                         <span className="text-[10px] font-medium tracking-widest uppercase opacity-40">Synthesizing</span>
                                     </div>
                                 </div>
+                            ) : msg.imageUrl ? (
+                                <div className="relative w-full h-full group/image">
+                                    <img
+                                        src={msg.imageUrl}
+                                        alt={msg.prompt}
+                                        className="w-full h-full object-cover relative z-10"
+                                    />
+                                    {msg.generatedText && (
+                                        <div className="absolute bottom-4 left-4 right-4 p-3 z-20 pointer-events-none bg-black/40 backdrop-blur-md rounded-lg opacity-0 group-hover/image:opacity-100 transition-opacity duration-500 border border-white/5">
+                                            <p className="text-white text-xs font-medium leading-snug">
+                                                {msg.generatedText.description}
+                                            </p>
+                                        </div>
+                                    )}
+                                    <div className="absolute top-4 right-4 z-20 bg-black/60 text-white text-[10px] px-2 py-1 rounded backdrop-blur-md border border-white/10">
+                                        AI Generated Image
+                                    </div>
+                                </div>
                             ) : msg.videoUrl ? (
                                 <div className="relative w-full h-full group/video">
                                     <video

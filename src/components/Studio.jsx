@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import Canvas from './Canvas';
 import BottomBar from './BottomBar';
 import { generateVideo } from '../services/api';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
+import { UserButton } from '@clerk/clerk-react';
 
 function Studio() {
     const [chats, setChats] = useState([
@@ -24,6 +25,7 @@ function Studio() {
     const [watermark, setWatermark] = useState(true);
 
     const location = useLocation();
+    const [searchParams, setSearchParams] = useSearchParams();
 
     const createNewChat = () => {
         const newId = Date.now().toString();
@@ -46,6 +48,7 @@ function Studio() {
             prompt: promptToUse,
             isGenerating: true,
             videoUrl: null,
+            imageUrl: null,
             generatedText: null,
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         };
@@ -73,7 +76,7 @@ function Studio() {
                         ...chat,
                         messages: chat.messages.map(msg =>
                             msg.id === newMessage.id
-                                ? { ...msg, isGenerating: false, videoUrl: result.videoUrl, generatedText: { title: result.title, description: result.description } }
+                                ? { ...msg, isGenerating: false, videoUrl: result.videoUrl, imageUrl: result.imageUrl, generatedText: { title: result.title, description: result.description } }
                                 : msg
                         )
                     };
@@ -100,13 +103,33 @@ function Studio() {
         }
     };
 
+    // Effect to handle prompt from Location State (legacy) or Query Params (new flow)
     useEffect(() => {
+        // 1. Check Query Params first (redirect flow)
+        const paramPrompt = searchParams.get('prompt');
+        if (paramPrompt) {
+            // Deduplication: Check if we just added this prompt
+            const alreadyExists = currentChat.messages.some(m => m.prompt === paramPrompt);
+            if (!alreadyExists) {
+                onGenerate(paramPrompt);
+            }
+
+            // Clear the param cleanly using React Router
+            setSearchParams({}, { replace: true });
+            return;
+        }
+
+        // 2. Fallback to location state (direct nav)
         if (location.state?.prompt) {
             const initialPrompt = location.state.prompt;
-            onGenerate(initialPrompt);
-            window.history.replaceState({}, document.title)
+            const alreadyExists = currentChat.messages.some(m => m.prompt === initialPrompt);
+            if (!alreadyExists) {
+                onGenerate(initialPrompt);
+            }
+            // Clear state without reloading
+            window.history.replaceState({}, document.title);
         }
-    }, [location.state]);
+    }, [location.state, searchParams, currentChat.messages]);
 
     return (
         <div className="relative w-full h-screen bg-brand-dark text-white font-sans overflow-hidden flex flex-col">
@@ -161,13 +184,16 @@ function Studio() {
                     )}
                 </div>
 
-                <div className="pointer-events-auto flex gap-2">
+                <div className="pointer-events-auto flex gap-2 items-center">
                     <button className="bg-gray-800/80 backdrop-blur-md text-white px-4 py-1.5 rounded-full text-sm font-semibold hover:bg-gray-700 transition-colors">
                         History
                     </button>
                     <button className="bg-white text-black px-4 py-1.5 rounded-full text-sm font-semibold hover:bg-gray-200 transition-colors">
                         Share
                     </button>
+                    <div className="ml-2">
+                        <UserButton afterSignOutUrl="/" />
+                    </div>
                 </div>
             </div>
 

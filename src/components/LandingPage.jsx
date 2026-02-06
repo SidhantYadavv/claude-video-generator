@@ -56,7 +56,7 @@ const LandingPage = () => {
             <nav className="relative z-10 flex items-center justify-between px-8 py-6 max-w-7xl mx-auto">
                 <div className="flex items-center gap-2">
                     {/* Logo Placeholder */}
-                    <div className="text-xl font-bold tracking-tight">Luma AI Clone</div>
+                    <div className="text-xl font-bold tracking-tight">Video creation website</div>
                 </div>
                 <div className="hidden md:flex items-center gap-6 text-sm font-medium text-gray-300">
                     <a href="#" className="hover:text-white transition-colors">DREAM MACHINE</a>

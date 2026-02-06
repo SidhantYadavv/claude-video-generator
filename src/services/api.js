@@ -1,62 +1,137 @@
 
-// Generate a video (mock for now, but uses API for text generation)
+// Generate video using available Veo models
 export const generateVideo = async (prompt) => {
     const apiKey = import.meta.env.VITE_GOOGLE_API_KEY;
 
     if (!apiKey) {
-        throw new Error("API Key is missing given the environment");
+        throw new Error("API Key is missing from the environment");
     }
 
     try {
-        let generatedImage = null;
+        let generatedVideo = null;
         let generatedText = { title: 'Generated Content', description: 'Based on your prompt.' };
 
-        // 1. Try to generate an IMAGE using the user's key with Imagen 4
-        // This provides "REAL" generated content instead of just a mock video
-        try {
-            console.log("Attempting to generate image with Imagen 4 prompt:", prompt);
-            const imageResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/imagen-4.0-generate-001:predict?key=${apiKey}`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                    instances: [{
-                        prompt: prompt
-                    }],
-                    parameters: {
-                        sampleCount: 1,
-                        aspectRatio: "16:9" // Prefer wide for video-like content
+        // 1. Try to generate VIDEO using available Veo models
+        // Order: Veo 2.0 -> Veo 3.0 Fast -> Veo 3.0 -> Veo 3.1 Fast -> Veo 3.1
+        const veoModels = [
+            'veo-2.0-generate-001',           // Veo 2 (requires billing)
+            'veo-3.0-fast-generate-001',      // Veo 3 Fast
+            'veo-3.0-generate-001',           // Veo 3
+            'veo-3.1-fast-generate-preview',  // Veo 3.1 Fast
+            'veo-3.1-generate-preview'        // Veo 3.1
+        ];
+
+        let veoSuccess = false;
+
+        for (const modelName of veoModels) {
+            if (veoSuccess) break;
+
+            try {
+                console.log(`🎬 Attempting video generation with: ${modelName}`);
+                console.log("Prompt:", prompt);
+
+                // Start the long-running video generation operation
+                const veoResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:predictLongRunning?key=${apiKey}`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        instances: [{
+                            prompt: prompt
+                        }],
+                        parameters: {
+                            sampleCount: 1,
+                            aspectRatio: "16:9",
+                            resolution: "480p",
+                            duration: "4s"
+                        }
+                    })
+                });
+
+                console.log(`${modelName} Response status:`, veoResponse.status);
+
+                if (!veoResponse.ok) {
+                    const errorText = await veoResponse.text();
+                    console.error(`${modelName} failed:`, {
+                        status: veoResponse.status,
+                        error: errorText
+                    });
+
+                    // Check if it's a billing error
+                    if (errorText.includes('billing')) {
+                        console.warn("⚠️ Billing not enabled. Veo requires a paid Google Cloud account.");
                     }
-                })
-            });
-
-            console.log("Imagen API Response status:", imageResponse.status);
-
-            if (imageResponse.ok) {
-                const imageData = await imageResponse.json();
-                console.log("Imagen API Data:", imageData);
-
-                // Handle Imagen Response Format
-                // Expecting: { predictions: [ { bytesBase64Encoded: "...", mimeType: "image/png" } ] }
-                if (imageData.predictions?.[0]?.bytesBase64Encoded) {
-                    const base64Data = imageData.predictions[0].bytesBase64Encoded;
-                    const mimeType = imageData.predictions[0].mimeType || 'image/png';
-                    generatedImage = `data:${mimeType};base64,${base64Data}`;
-                    console.log("Image generated successfully via Imagen!");
+                    continue; // Try next model
                 }
-            } else {
-                const errorText = await imageResponse.text();
-                // If 404, fallback to mock. If 403, key restriction.
-                console.error("Imagen generation failed with status:", imageResponse.status, errorText);
+
+                const operationData = await veoResponse.json();
+                console.log(`${modelName} Operation started:`, operationData);
+
+                // Extract operation name
+                const operationName = operationData.name;
+
+                if (operationName) {
+                    console.log("⏳ Video generation in progress...");
+
+                    // Poll for completion (max 90 seconds, check every 3 seconds)
+                    const maxAttempts = 30;
+                    let attempts = 0;
+                    let videoReady = false;
+
+                    while (attempts < maxAttempts && !videoReady) {
+                        // Wait 3 seconds before checking
+                        await new Promise(resolve => setTimeout(resolve, 3000));
+                        attempts++;
+
+                        console.log(`Polling ${attempts}/${maxAttempts}...`);
+
+                        // Check operation status
+                        const statusResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/${operationName}?key=${apiKey}`);
+
+                        if (statusResponse.ok) {
+                            const statusData = await statusResponse.json();
+
+                            if (statusData.done) {
+                                videoReady = true;
+                                console.log("✅ Operation complete!");
+
+                                // Extract video from response
+                                if (statusData.response?.predictions?.[0]?.bytesBase64Encoded) {
+                                    const base64Data = statusData.response.predictions[0].bytesBase64Encoded;
+                                    const mimeType = statusData.response.predictions[0].mimeType || 'video/mp4';
+                                    generatedVideo = `data:${mimeType};base64,${base64Data}`;
+                                    veoSuccess = true;
+                                    console.log(`🎉 Video generated successfully with ${modelName}!`);
+                                } else if (statusData.error) {
+                                    console.error("Operation failed:", statusData.error);
+                                } else {
+                                    console.error("No video data in response:", statusData);
+                                }
+                            }
+                        } else {
+                            console.error("Failed to check status:", statusResponse.status);
+                        }
+                    }
+
+                    if (!videoReady && !veoSuccess) {
+                        console.warn(`⏱️ Timeout after ${maxAttempts * 3}s`);
+                    }
+                }
+            } catch (modelError) {
+                console.warn(`${modelName} error:`, modelError);
             }
-        } catch (imgError) {
-            console.warn("Imagen generation failed, falling back to mock video:", imgError);
         }
 
-        // 2. Generate Text Metadata (Title/Desc) - use Flash 1.5 as it's reliable for text
+        if (!veoSuccess) {
+            console.error("❌ All Veo models failed.");
+            console.error("💡 This likely means billing is not enabled on your Google Cloud account.");
+            console.error("📝 Visit https://console.cloud.google.com/billing to enable billing.");
+        }
+
+        // 2. Generate Text Metadata using Gemini 2.5 Flash
         try {
-            const textResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`, {
+            const textResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -64,7 +139,7 @@ export const generateVideo = async (prompt) => {
                 body: JSON.stringify({
                     contents: [{
                         parts: [{
-                            text: `Create a short, creative title and a 1-sentence description for a video/image based on this prompt: "${prompt}". Return it as JSON with keys 'title' and 'description'.`
+                            text: `Create a short, creative title and a 1-sentence description for a video based on this prompt: "${prompt}". Return it as JSON with keys 'title' and 'description'.`
                         }]
                     }]
                 })
@@ -85,16 +160,16 @@ export const generateVideo = async (prompt) => {
         }
 
         // 3. Return Result
-        // If we generated an image, return it. Otherwise, return the mock video.
-        if (generatedImage) {
+        if (generatedVideo) {
             return {
-                imageUrl: generatedImage,
-                videoUrl: null, // No video if we have an image
+                videoUrl: generatedVideo,
+                imageUrl: null,
                 ...generatedText
             };
         }
 
-        // Fallback: List of sample videos to improve the mock experience
+        // Fallback: Sample videos
+        console.warn("⚠️ Using fallback sample video");
         const sampleVideos = [
             "https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
             "https://storage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4",
@@ -108,10 +183,8 @@ export const generateVideo = async (prompt) => {
             "https://storage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4"
         ];
 
-        // Randomly select a video
         const randomVideo = sampleVideos[Math.floor(Math.random() * sampleVideos.length)];
 
-        // Return a mock video object with dynamic selection
         return {
             videoUrl: randomVideo,
             imageUrl: null,

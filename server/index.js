@@ -132,7 +132,7 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
     // Increase polling to 100 attempts * 3s = 300s (5 minutes) to match server timeout
     for (let attempt = 0; attempt < 100; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 3000));
-      
+
       try {
         const statusResponse = await fetch(`${baseUrl}:fetchPredictOperation`, {
           method: 'POST',
@@ -148,7 +148,7 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
           console.warn(`Veo status check failed (attempt ${attempt + 1}): ${statusResponse.status} ${statusBody}`);
           // Don't throw immediately on transient 5xx errors, maybe continue?
           // But for now, we'll let it throw if it's a hard error, or maybe just log and retry next loop
-          if (statusResponse.status >= 500) continue; 
+          if (statusResponse.status >= 500) continue;
           throw new Error(`Veo status failed: ${statusResponse.status} ${statusBody}`);
         }
 
@@ -276,7 +276,8 @@ const server = app.listen(port, async () => {
     await ensureSchema();
     console.log(`API server running on http://localhost:${port}`);
   } catch (error) {
-    console.error('Failed to initialize database schema', error);
+    console.warn('Failed to initialize database schema (continuing anyway):', error.message);
+    console.log(`API server running on http://localhost:${port} (with limited DB functionality)`);
   }
 });
 

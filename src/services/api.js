@@ -3,6 +3,8 @@ export const generateVideo = async ({
     userResponse, // New param
     previousPlan, // New param
     conversationId,
+    previewOnly,
+    refinedPrompt,
     model,
     ratio,
     durationSeconds,
@@ -26,6 +28,8 @@ export const generateVideo = async ({
                 userResponse,
                 previousPlan,
                 conversationId,
+                previewOnly,
+                refinedPrompt,
                 model,
                 ratio,
                 durationSeconds,
@@ -45,11 +49,7 @@ export const generateVideo = async ({
         if (contentType && contentType.includes('application/json')) {
             const data = await response.json();
             console.log('[API] Received JSON response:', data);
-            return {
-                type: 'plan',
-                content: data.content,
-                requestId: data.requestId
-            };
+            return data;
         }
 
         const videoBlob = await response.blob();

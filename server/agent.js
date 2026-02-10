@@ -74,6 +74,8 @@ export const generateVideoFlow = ai.defineFlow(
             // Second turn (optional)
             userResponse: z.string().optional(),
             previousPlan: z.string().optional(),
+            previewOnly: z.boolean().optional(),
+            refinedPrompt: z.string().optional(),
 
             // Context/Config
             memoryContext: z.string().optional(),
@@ -90,7 +92,7 @@ export const generateVideoFlow = ai.defineFlow(
         }),
         outputSchema: z.object({
             // Polymorphic output: could be a plan (text) or a video (uri)
-            type: z.enum(['plan', 'video']),
+            type: z.enum(['plan', 'preview', 'video']),
             content: z.string().optional(), // Text for plan/question
             videoUri: z.string().optional(), // URI for video
             videoBytes: z.string().optional(), // Bytes for video
@@ -109,6 +111,8 @@ export const generateVideoFlow = ai.defineFlow(
             prompt,
             userResponse,
             previousPlan,
+            previewOnly = false,
+            refinedPrompt,
             memoryContext = '',
             model,
             ratio = '16:9',
@@ -232,8 +236,10 @@ export const generateVideoFlow = ai.defineFlow(
         // We have the prompt, the previous plan (optional but good context), and the user's answer.
 
         // Step 4: Prompt Engineering (Merge all context)
-        const promptGenResponse = await safeGenerate({
-            prompt: `You are an expert prompt engineer for Veo (Google's video generation model).
+        let finalPrompt = refinedPrompt;
+        if (!finalPrompt) {
+            const promptGenResponse = await safeGenerate({
+                prompt: `You are an expert prompt engineer for Veo (Google's video generation model).
       
       Original Request: "${prompt}"
       User's Refinement/Answer: "${userResponse}"
@@ -244,10 +250,21 @@ export const generateVideoFlow = ai.defineFlow(
       Include details about lighting, camera movement (pan, tilt, zoom), style, texture, and mood.
       Keep it under 200 words. 
       Output ONLY the prompt text.`,
-        });
+            });
+            finalPrompt = promptGenResponse.text;
+        }
 
-        const finalPrompt = promptGenResponse.text;
         console.log(`[Agent] Final Prompt generated: ${finalPrompt}`);
+
+        if (previewOnly) {
+            return {
+                type: 'preview',
+                content: `**Refined Prompt**\n${finalPrompt}`,
+                metadata: {
+                    enhanced_prompt: finalPrompt,
+                },
+            };
+        }
 
         // Step 5: Video Generation (Existing Logic)
         // Use defaults if hardcoded env vars are passed in input or available in process.env

@@ -1,6 +1,27 @@
 import React, { useEffect, useRef } from 'react';
 
-const Canvas = ({ messages = [], fullScreen }) => {
+const parsePlanAndQuestion = (text = '') => {
+    const match = text.match(/\*\*Plan\*\*:\s*([\s\S]*?)\n+\s*\*\*Question\*\*:\s*([\s\S]*)/i);
+    if (match) {
+        return {
+            plan: match[1].trim(),
+            question: match[2].trim(),
+        };
+    }
+    return {
+        plan: text.trim(),
+        question: '',
+    };
+};
+
+const extractABChoices = (question = '') => {
+    const normalized = question.replace(/\n/g, ' ').trim();
+    const abMatch = normalized.match(/A\)\s*([\s\S]*?)\s*(?:,?\s*or\s*)?B\)\s*([\s\S]*?)(?:\?|$)/i);
+    if (!abMatch) return [];
+    return [`A) ${abMatch[1].trim()}`, `B) ${abMatch[2].trim()}`];
+};
+
+const Canvas = ({ messages = [], onQuickReply, isGenerating }) => {
     const scrollRef = useRef(null);
 
     // Auto-scroll to bottom of messages
@@ -34,6 +55,9 @@ const Canvas = ({ messages = [], fullScreen }) => {
                 {messages.map((msg, index) => {
                     // 1. AGENT PLAN (Text)
                     if (msg.type === 'agent_plan') {
+                        const parsed = parsePlanAndQuestion(msg.text);
+                        const abChoices = extractABChoices(parsed.question);
+                        const chips = [...abChoices.slice(0, 2), 'Just generate'];
                         return (
                             <div key={msg.id} className="group animate-in fade-in slide-in-from-bottom-8 duration-700 ease-out flex w-full justify-start">
                                 <div className="max-w-2xl bg-gray-900/80 border border-gray-700/50 backdrop-blur-md rounded-2xl p-6 shadow-xl">
@@ -46,9 +70,50 @@ const Canvas = ({ messages = [], fullScreen }) => {
                                             <span className="text-[10px] text-gray-500">{msg.timestamp}</span>
                                         </div>
                                     </div>
-                                    <div className="text-gray-300 text-base leading-relaxed whitespace-pre-wrap font-light">
-                                        {msg.text}
+                                    <div className="space-y-5">
+                                        <div>
+                                            <p className="text-[11px] uppercase tracking-wider text-emerald-300/90 font-semibold mb-1.5">Plan</p>
+                                            <p className="text-gray-200 text-lg leading-8 font-normal">
+                                                {parsed.plan}
+                                            </p>
+                                        </div>
+                                        {parsed.question && (
+                                            <div>
+                                                <p className="text-[11px] uppercase tracking-wider text-sky-300/90 font-semibold mb-1.5">Question</p>
+                                                <p className="text-gray-100 text-lg leading-8 font-medium">
+                                                    {parsed.question}
+                                                </p>
+                                            </div>
+                                        )}
+                                        <div className="flex flex-wrap gap-2 pt-1">
+                                            {chips.map((chip) => (
+                                                <button
+                                                    key={`${msg.id}-${chip}`}
+                                                    onClick={() => onQuickReply && onQuickReply(chip)}
+                                                    disabled={Boolean(isGenerating)}
+                                                    className={`px-3 py-1.5 rounded-full text-xs border transition-colors ${isGenerating ? 'bg-gray-800/60 border-gray-700 text-gray-500 cursor-not-allowed' : 'bg-gray-800 border-gray-600 text-gray-200 hover:bg-gray-700 hover:border-gray-500'}`}
+                                                >
+                                                    {chip}
+                                                </button>
+                                            ))}
+                                        </div>
                                     </div>
+                                </div>
+                            </div>
+                        );
+                    }
+
+                    if (msg.type === 'refined_prompt') {
+                        return (
+                            <div key={msg.id} className="group animate-in fade-in slide-in-from-bottom-8 duration-700 ease-out flex w-full justify-start">
+                                <div className="max-w-3xl bg-indigo-950/40 border border-indigo-500/30 backdrop-blur-md rounded-2xl p-5 shadow-xl">
+                                    <div className="flex items-center gap-2 mb-2">
+                                        <span className="text-[11px] uppercase tracking-wider text-indigo-200 font-semibold">Refined Prompt (Exact)</span>
+                                        <span className="text-[10px] text-gray-500">{msg.timestamp}</span>
+                                    </div>
+                                    <p className="text-indigo-100 text-sm leading-6 whitespace-pre-wrap">
+                                        {msg.text}
+                                    </p>
                                 </div>
                             </div>
                         );
@@ -104,6 +169,14 @@ const Canvas = ({ messages = [], fullScreen }) => {
                                         <div className="flex flex-col items-center gap-1">
                                             <span className="text-[10px] font-medium tracking-widest uppercase opacity-40">Synthesizing</span>
                                         </div>
+                                        {msg.refinedPrompt && (
+                                            <div className="mt-3 mx-5 p-3 rounded-lg border border-white/10 bg-black/35 max-w-2xl">
+                                                <p className="text-[10px] uppercase tracking-wide text-gray-300 mb-1">Generating From Refined Prompt</p>
+                                                <p className="text-[11px] text-gray-200 leading-5 max-h-24 overflow-hidden">
+                                                    {msg.refinedPrompt}
+                                                </p>
+                                            </div>
+                                        )}
                                     </div>
                                 ) : msg.imageUrl ? (
                                     <div className="relative w-full h-full group/image">

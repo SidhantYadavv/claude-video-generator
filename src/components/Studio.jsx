@@ -66,6 +66,7 @@ function Studio() {
 
         // Scenario 1: User is REPLYING to a Plan
         if (activePlan) {
+            let loadingMsgId = null;
             const userReplyMsg = {
                 id: Date.now(),
                 type: 'user_reply',
@@ -73,20 +74,10 @@ function Studio() {
                 timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
             };
 
-            const loadingMsgId = Date.now() + 1;
-            const loadingMsg = {
-                id: loadingMsgId,
-                type: 'video', // Will become final video
-                prompt: "Generating final video...",
-                isGenerating: true,
-                videoUrl: null,
-                timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            };
-
-            // Add Reply + Loading Msg
+            // Add Reply first. Refined prompt and loading are appended after preview.
             setChats(prev => prev.map(chat => {
                 if (chat.id === currentChatId) {
-                    return { ...chat, messages: [...chat.messages, userReplyMsg, loadingMsg] };
+                    return { ...chat, messages: [...chat.messages, userReplyMsg] };
                 }
                 return chat;
             }));
@@ -95,11 +86,56 @@ function Studio() {
             setPrompt('');
 
             try {
+                const preview = await generateVideo({
+                    prompt: activePlan.originalPrompt,
+                    userResponse: inputPrompt,
+                    previousPlan: activePlan.content,
+                    conversationId: currentChatId,
+                    previewOnly: true,
+                    model,
+                    ratio,
+                    durationSeconds: parseInt(duration, 10),
+                    resolution,
+                    promptEnhancement: false,
+                    watermark,
+                    getToken,
+                });
+
+                const refinedPromptText = preview?.refinedPrompt || preview?.content?.replace('**Refined Prompt**', '').trim();
+                const refinedMsgId = Date.now() + 1;
+                loadingMsgId = Date.now() + 2;
+
+                setChats(prev => prev.map(chat => {
+                    if (chat.id === currentChatId) {
+                        const nextMessages = [...chat.messages];
+                        if (refinedPromptText) {
+                            nextMessages.push({
+                                id: refinedMsgId,
+                                type: 'refined_prompt',
+                                text: refinedPromptText,
+                                timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                            });
+                        }
+                        nextMessages.push({
+                            id: loadingMsgId,
+                            type: 'video',
+                            prompt: "Generating final video...",
+                            isGenerating: true,
+                            videoUrl: null,
+                            refinedPrompt: refinedPromptText || '',
+                            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                        });
+                        return { ...chat, messages: nextMessages };
+                    }
+                    return chat;
+                }));
+
                 const result = await generateVideo({
                     prompt: activePlan.originalPrompt,
                     userResponse: inputPrompt,
                     previousPlan: activePlan.content,
                     conversationId: currentChatId,
+                    refinedPrompt: refinedPromptText,
                     model,
                     ratio,
                     durationSeconds: parseInt(duration, 10),
@@ -116,7 +152,7 @@ function Studio() {
                             ...chat,
                             messages: chat.messages.map(msg =>
                                 msg.id === loadingMsgId
-                                    ? { ...msg, isGenerating: false, videoUrl: result.videoUrl, imageUrl: result.imageUrl, generatedText: result.generatedText || { title: result.title, description: result.description } }
+                                    ? { ...msg, isGenerating: false, videoUrl: result.videoUrl, imageUrl: result.imageUrl, generatedText: result.generatedText || { title: result.title, description: result.description }, refinedPrompt: refinedPromptText || '' }
                                     : msg
                             )
                         };
@@ -252,6 +288,15 @@ function Studio() {
         }
     };
 
+    const handleQuickReply = (chipValue) => {
+        if (isGenerating) return;
+        if (chipValue === 'Just generate') {
+            onGenerate('Just generate using your best judgment based on our discussion.');
+            return;
+        }
+        onGenerate(chipValue);
+    };
+
     // Effect to handle prompt from Location State or Query Params
     useEffect(() => {
         const paramPrompt = searchParams.get('prompt');
@@ -319,7 +364,12 @@ function Studio() {
                 {mode === 'chat' ? (
                     <>
                         <div className="flex-1 w-full h-full relative overflow-hidden">
-                            <Canvas messages={currentChat.messages} fullScreen={true} />
+                            <Canvas
+                                messages={currentChat.messages}
+                                fullScreen={true}
+                                onQuickReply={handleQuickReply}
+                                isGenerating={isGenerating}
+                            />
                         </div>
                         {/* Bottom Bar Input */}
                         <BottomBar

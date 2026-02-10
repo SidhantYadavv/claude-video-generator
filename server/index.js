@@ -36,6 +36,8 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
     prompt,
     userResponse,
     previousPlan,
+    previewOnly = false,
+    refinedPrompt,
     model,
     ratio,
     durationSeconds,
@@ -76,17 +78,19 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
     // Create Request Record (Only on first turn or video generation?)
     // If it's a clarification turn, maybe we don't need a DB record yet? Or track "planning"?
     // For now, let's track everything as a generate request.
-    requestId = await createGenerateRequest({
-      clerkUserId: userId || 'unknown',
-      prompt,
-      model,
-      ratio,
-      durationSeconds,
-      resolution,
-      promptEnhancement: Boolean(promptEnhancement),
-      watermark: Boolean(watermark),
-      // TODO: Add 'status' column update for 'planning', 'clarifying'
-    });
+    if (!previewOnly) {
+      requestId = await createGenerateRequest({
+        clerkUserId: userId || 'unknown',
+        prompt,
+        model,
+        ratio,
+        durationSeconds,
+        resolution,
+        promptEnhancement: Boolean(promptEnhancement),
+        watermark: Boolean(watermark),
+        // TODO: Add 'status' column update for 'planning', 'clarifying'
+      });
+    }
 
     // Invoke Genkit Agent
     // We import the flow dynamically or use runFlow
@@ -105,6 +109,8 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
       prompt,
       userResponse, // Pass user answer if available (Phase 2)
       previousPlan,
+      previewOnly,
+      refinedPrompt,
       memoryContext,
       model,
       ratio,
@@ -145,6 +151,15 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
         type: 'plan',
         content: result.content,
         requestId // meaningful only if we track this intermediate state
+      });
+      return;
+    }
+
+    if (result.type === 'preview') {
+      res.json({
+        type: 'preview',
+        content: result.content,
+        refinedPrompt: result?.metadata?.enhanced_prompt || '',
       });
       return;
     }

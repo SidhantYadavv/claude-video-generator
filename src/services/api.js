@@ -1,6 +1,7 @@
-// Generate a video via the backend so we can call Veo securely.
 export const generateVideo = async ({
     prompt,
+    userResponse, // New param
+    previousPlan, // New param
     model,
     ratio,
     durationSeconds,
@@ -21,6 +22,8 @@ export const generateVideo = async ({
             },
             body: JSON.stringify({
                 prompt,
+                userResponse,
+                previousPlan,
                 model,
                 ratio,
                 durationSeconds,
@@ -35,10 +38,23 @@ export const generateVideo = async ({
             throw new Error(errorText || 'Failed to generate video');
         }
 
+        const contentType = response.headers.get('content-type');
+
+        if (contentType && contentType.includes('application/json')) {
+            const data = await response.json();
+            console.log('[API] Received JSON response:', data);
+            return {
+                type: 'plan',
+                content: data.content,
+                requestId: data.requestId
+            };
+        }
+
         const videoBlob = await response.blob();
         const videoUrl = URL.createObjectURL(videoBlob);
 
         return {
+            type: 'video',
             videoUrl,
             title: 'Generated Video',
             description: '',

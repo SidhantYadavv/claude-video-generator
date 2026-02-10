@@ -93,7 +93,9 @@ export async function ensureSchema() {
       CREATE TABLE IF NOT EXISTS generate_requests (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         clerk_user_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL DEFAULT 'default',
         prompt TEXT NOT NULL,
+        user_response TEXT,
         model TEXT NOT NULL,
         ratio TEXT,
         duration_seconds INTEGER,
@@ -103,9 +105,19 @@ export async function ensureSchema() {
         status TEXT NOT NULL DEFAULT 'started',
         error TEXT,
         operation_name TEXT,
+        video_uri TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         completed_at TIMESTAMPTZ
       );
+
+      ALTER TABLE generate_requests
+      ADD COLUMN IF NOT EXISTS conversation_id TEXT NOT NULL DEFAULT 'default';
+
+      ALTER TABLE generate_requests
+      ADD COLUMN IF NOT EXISTS user_response TEXT;
+
+      ALTER TABLE generate_requests
+      ADD COLUMN IF NOT EXISTS video_uri TEXT;
 
       CREATE TABLE IF NOT EXISTS agent_memory_entries (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -181,6 +193,42 @@ export async function ensureSchema() {
       CREATE INDEX IF NOT EXISTS idx_subscription_usage_user_id ON subscription_usage(user_id);
       CREATE INDEX IF NOT EXISTS idx_subscription_usage_period ON subscription_usage(period_start, period_end);
     `);
+
+    // One-time cleanup: if duplicate active subscriptions exist for the same user,
+    // keep the newest and expire the others.
+    await pool.query(
+      `
+      WITH ranked AS (
+        SELECT
+          id,
+          user_id,
+          ROW_NUMBER() OVER (
+            PARTITION BY user_id
+            ORDER BY created_at DESC, id DESC
+          ) AS rn
+        FROM subscriptions
+        WHERE status IN ('trialing', 'active', 'past_due')
+      )
+      UPDATE subscriptions s
+      SET
+        status = 'expired',
+        ended_at = COALESCE(s.ended_at, NOW()),
+        updated_at = NOW(),
+        last_event_type = 'dedup_expired',
+        last_event_at = NOW()
+      FROM ranked r
+      WHERE s.id = r.id
+        AND r.rn > 1
+    `
+    );
+
+    await pool.query(
+      `
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_subscriptions_one_active_per_user
+      ON subscriptions(user_id)
+      WHERE status IN ('trialing', 'active', 'past_due')
+    `
+    );
 
     await pool.query(
       `
@@ -261,7 +309,20 @@ async function ensureFreeTrialSubscription(clerkUserId) {
         NOW() + (p.trial_days || ' days')::interval
       FROM selected_plan p
       WHERE NOT EXISTS (SELECT 1 FROM active_existing)
+      ON CONFLICT DO NOTHING
       RETURNING id
+    ),
+    current_subscription AS (
+      SELECT
+        s.id,
+        s.user_id,
+        s.current_period_start,
+        s.current_period_end
+      FROM subscriptions s
+      WHERE s.user_id = $1
+        AND s.status IN ('trialing', 'active', 'past_due')
+      ORDER BY s.created_at DESC, s.id DESC
+      LIMIT 1
     )
     INSERT INTO subscription_usage (
       subscription_id,
@@ -274,10 +335,8 @@ async function ensureFreeTrialSubscription(clerkUserId) {
       $1,
       s.current_period_start,
       s.current_period_end
-    FROM subscriptions s
-    WHERE s.user_id = $1
-      AND s.status = 'trialing'
-      AND NOT EXISTS (
+    FROM current_subscription s
+    WHERE NOT EXISTS (
         SELECT 1
         FROM subscription_usage su
         WHERE su.subscription_id = s.id
@@ -307,7 +366,9 @@ export async function upsertUser({ clerkUserId, email, fullName }) {
 export async function createGenerateRequest(payload) {
   const {
     clerkUserId,
+    conversationId,
     prompt,
+    userResponse,
     model,
     ratio,
     durationSeconds,
@@ -320,7 +381,9 @@ export async function createGenerateRequest(payload) {
     `
     INSERT INTO generate_requests (
       clerk_user_id,
+      conversation_id,
       prompt,
+      user_response,
       model,
       ratio,
       duration_seconds,
@@ -328,12 +391,14 @@ export async function createGenerateRequest(payload) {
       prompt_enhancement,
       watermark
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
     RETURNING id
   `,
     [
       clerkUserId,
+      conversationId || 'default',
       prompt,
+      userResponse || null,
       model,
       ratio,
       durationSeconds,
@@ -346,16 +411,17 @@ export async function createGenerateRequest(payload) {
   return result?.rows?.[0]?.id || `mock-${Date.now()}`;
 }
 
-export async function markGenerateSuccess({ requestId, operationName }) {
+export async function markGenerateSuccess({ requestId, operationName, videoUri }) {
   await safeQuery(
     `
     UPDATE generate_requests
     SET status = 'succeeded',
       operation_name = $2,
+      video_uri = $3,
       completed_at = NOW()
     WHERE id = $1
   `,
-    [requestId, operationName || null]
+    [requestId, operationName || null, videoUri || null]
   );
 }
 
@@ -402,6 +468,46 @@ export async function getRecentAgentMemory({ clerkUserId, conversationId, limit 
     [clerkUserId, conversationId, safeLimit]
   );
   return result?.rows?.reverse?.() || [];
+}
+
+export async function getAllAgentMemory({ clerkUserId, limit = 800 }) {
+  if (!clerkUserId) return [];
+  const safeLimit = Math.max(1, Math.min(Number(limit) || 800, 2000));
+  const result = await safeQuery(
+    `
+    SELECT conversation_id, role, content, created_at
+    FROM agent_memory_entries
+    WHERE clerk_user_id = $1
+    ORDER BY created_at ASC
+    LIMIT $2
+  `,
+    [clerkUserId, safeLimit]
+  );
+  return result?.rows || [];
+}
+
+export async function getSuccessfulVideoRequests({ clerkUserId, limit = 200 }) {
+  if (!clerkUserId) return [];
+  const safeLimit = Math.max(1, Math.min(Number(limit) || 200, 1000));
+  const result = await safeQuery(
+    `
+    SELECT
+      id,
+      conversation_id,
+      prompt,
+      user_response,
+      video_uri,
+      created_at
+    FROM generate_requests
+    WHERE clerk_user_id = $1
+      AND status = 'succeeded'
+      AND video_uri IS NOT NULL
+    ORDER BY created_at ASC
+    LIMIT $2
+  `,
+    [clerkUserId, safeLimit]
+  );
+  return result?.rows || [];
 }
 
 async function getActiveSubscription(clerkUserId) {

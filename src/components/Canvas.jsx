@@ -175,6 +175,11 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating }) => {
                         : msg.ratio === '1:1'
                             ? 'aspect-square'
                             : 'aspect-video';
+                    const mediaWidthClass = msg.ratio === '9:16'
+                        ? 'max-w-[280px] sm:max-w-[320px] md:max-w-[360px]'
+                        : msg.ratio === '1:1'
+                            ? 'max-w-[420px] md:max-w-[520px]'
+                            : 'max-w-3xl';
                     return (
                         <div key={msg.id} className="group animate-in fade-in slide-in-from-bottom-8 duration-700 ease-out">
                             {/* Prompt Header */}
@@ -218,7 +223,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating }) => {
 
                             {/* Video / Loading State Container */}
                             {showMediaFrame && (
-                                <div className={`relative w-full max-w-3xl ${aspectClass} bg-black rounded-xl overflow-hidden shadow-2xl border border-gray-800/50 group-hover:border-indigo-500/30 transition-all duration-500 mx-auto`}>
+                                <div className={`relative w-full ${mediaWidthClass} ${aspectClass} bg-black rounded-xl overflow-hidden shadow-2xl border border-gray-800/50 group-hover:border-indigo-500/30 transition-all duration-500 mx-auto`}>
                                     {/* Background Glow */}
                                     <div className="absolute -inset-1 bg-gradient-to-r from-blue-600 to-purple-600 opacity-0 blur-xl group-hover:opacity-10 transition-opacity duration-1000"></div>
 

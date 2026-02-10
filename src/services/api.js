@@ -66,3 +66,22 @@ export const generateVideo = async ({
         throw error;
     }
 };
+
+export const fetchHistory = async ({ getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = getToken ? await getToken() : null;
+
+    const response = await fetch(`${apiBase}/api/history`, {
+        method: 'GET',
+        headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+    });
+
+    if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(errorText || 'Failed to load history');
+    }
+
+    return response.json();
+};

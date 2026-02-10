@@ -9,7 +9,9 @@ import {
   checkGenerateAllowed,
   createGenerateRequest,
   ensureSchema,
+  getAllAgentMemory,
   getRecentAgentMemory,
+  getSuccessfulVideoRequests,
   markGenerateFailure,
   markGenerateSuccess,
   recordGenerationUsage,
@@ -31,6 +33,156 @@ app.use(clerkMiddleware());
 
 app.get('/health', (_req, res) => {
   res.json({ ok: true });
+});
+
+const storage = new Storage();
+
+const formatTimestamp = (value) =>
+  new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+const parseGcsUri = (videoUri) => {
+  if (!videoUri || !videoUri.startsWith('gs://')) return null;
+  const match = videoUri.match(/^gs:\/\/([^/]+)\/(.+)$/);
+  if (!match) return null;
+  return { bucketName: match[1], objectPath: match[2] };
+};
+
+app.get('/api/video-file', requireAuth(), async (req, res) => {
+  try {
+    const gcsUri = String(req.query.gcsUri || '');
+    const parsed = parseGcsUri(gcsUri);
+    if (!parsed) {
+      res.status(400).send('Invalid gcsUri');
+      return;
+    }
+
+    const file = storage.bucket(parsed.bucketName).file(parsed.objectPath);
+    const [fileMetadata] = await file.getMetadata();
+    res.setHeader('Content-Type', fileMetadata.contentType || 'video/mp4');
+    res.setHeader('Content-Length', String(fileMetadata.size));
+    file.createReadStream().pipe(res);
+  } catch (error) {
+    console.error('Video file stream error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to stream video');
+  }
+});
+
+app.get('/api/history', requireAuth(), async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+
+    const [memoryEntries, videoRequests] = await Promise.all([
+      getAllAgentMemory({ clerkUserId: userId, limit: 1200 }),
+      getSuccessfulVideoRequests({ clerkUserId: userId, limit: 400 }),
+    ]);
+
+    const events = [];
+    for (const entry of memoryEntries) {
+      events.push({
+        kind: 'memory',
+        conversationId: entry.conversation_id || 'default',
+        createdAt: entry.created_at,
+        role: entry.role,
+        content: entry.content,
+      });
+    }
+
+    const apiBaseUrl = `${req.protocol}://${req.get('host')}`;
+    for (const video of videoRequests) {
+      const parsed = parseGcsUri(video.video_uri);
+      const resolvedVideoUrl = parsed
+        ? `${apiBaseUrl}/api/video-file?gcsUri=${encodeURIComponent(video.video_uri)}`
+        : video.video_uri;
+      events.push({
+        kind: 'video',
+        conversationId: video.conversation_id || 'default',
+        createdAt: video.created_at,
+        prompt: video.user_response || video.prompt || 'Generated video',
+        videoUrl: resolvedVideoUrl,
+      });
+    }
+
+    events.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+    const chatsById = new Map();
+
+    const ensureChat = (conversationId) => {
+      if (!chatsById.has(conversationId)) {
+        chatsById.set(conversationId, {
+          id: conversationId,
+          title: 'New Story',
+          firstAt: null,
+          messages: [],
+        });
+      }
+      return chatsById.get(conversationId);
+    };
+
+    for (const event of events) {
+      const chat = ensureChat(event.conversationId);
+      if (!chat.firstAt || new Date(event.createdAt) < new Date(chat.firstAt)) {
+        chat.firstAt = event.createdAt;
+      }
+
+      const ts = formatTimestamp(event.createdAt);
+      if (event.kind === 'memory') {
+        if (event.role === 'user_prompt') {
+          chat.messages.push({
+            id: `${event.conversationId}-user-${chat.messages.length}`,
+            type: 'video',
+            prompt: event.content,
+            isGenerating: false,
+            timestamp: ts,
+          });
+          if (chat.title === 'New Story') {
+            chat.title = event.content.length > 28 ? `${event.content.slice(0, 28)}...` : event.content;
+          }
+        } else if (event.role === 'agent_plan') {
+          chat.messages.push({
+            id: `${event.conversationId}-plan-${chat.messages.length}`,
+            type: 'agent_plan',
+            text: event.content,
+            timestamp: ts,
+          });
+        } else if (event.role === 'user_reply') {
+          chat.messages.push({
+            id: `${event.conversationId}-reply-${chat.messages.length}`,
+            type: 'user_reply',
+            prompt: event.content,
+            timestamp: ts,
+          });
+        } else if (event.role === 'final_prompt') {
+          chat.messages.push({
+            id: `${event.conversationId}-refined-${chat.messages.length}`,
+            type: 'refined_prompt',
+            text: event.content,
+            timestamp: ts,
+          });
+        }
+      } else if (event.kind === 'video' && event.videoUrl) {
+        chat.messages.push({
+          id: `${event.conversationId}-video-${chat.messages.length}`,
+          type: 'video',
+          prompt: event.prompt,
+          videoUrl: event.videoUrl,
+          isGenerating: false,
+          timestamp: ts,
+        });
+      }
+    }
+
+    const chats = Array.from(chatsById.values())
+      .sort((a, b) => new Date(b.firstAt || 0).getTime() - new Date(a.firstAt || 0).getTime())
+      .map(({ firstAt: _firstAt, ...chat }) => chat);
+
+    res.json({ chats });
+  } catch (error) {
+    console.error('History Error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to load history');
+  }
 });
 
 app.post('/api/generate', requireAuth(), async (req, res) => {
@@ -96,7 +248,9 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
     if (!previewOnly) {
       requestId = await createGenerateRequest({
         clerkUserId: userId || 'unknown',
+        conversationId,
         prompt,
+        userResponse,
         model,
         ratio,
         durationSeconds,

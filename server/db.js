@@ -403,3 +403,175 @@ export async function getRecentAgentMemory({ clerkUserId, conversationId, limit 
   );
   return result?.rows?.reverse?.() || [];
 }
+
+async function getActiveSubscription(clerkUserId) {
+  if (!clerkUserId) return null;
+  const result = await safeQuery(
+    `
+    SELECT
+      s.id,
+      s.user_id,
+      s.status,
+      s.trial_end_at,
+      s.current_period_start,
+      s.current_period_end,
+      p.code AS plan_code,
+      p.video_generations_limit,
+      p.generation_seconds_limit,
+      p.storage_mb_limit
+    FROM subscriptions s
+    JOIN plans p ON p.id = s.plan_id
+    WHERE s.user_id = $1
+      AND s.status IN ('trialing', 'active', 'past_due')
+    ORDER BY s.created_at DESC
+    LIMIT 1
+  `,
+    [clerkUserId]
+  );
+  return result?.rows?.[0] || null;
+}
+
+async function ensureUsagePeriodRow(subscription) {
+  if (!subscription?.id) return;
+  await safeQuery(
+    `
+    INSERT INTO subscription_usage (
+      subscription_id,
+      user_id,
+      period_start,
+      period_end
+    )
+    VALUES ($1, $2, $3, $4)
+    ON CONFLICT (subscription_id, period_start)
+    DO NOTHING
+  `,
+    [
+      subscription.id,
+      subscription.user_id,
+      subscription.current_period_start,
+      subscription.current_period_end,
+    ]
+  );
+}
+
+export async function checkGenerateAllowed({ clerkUserId }) {
+  if (!clerkUserId) {
+    return { allowed: true };
+  }
+
+  await ensureFreeTrialSubscription(clerkUserId);
+  const subscription = await getActiveSubscription(clerkUserId);
+  if (!subscription) {
+    return { allowed: false, reason: 'No active subscription found for this user.' };
+  }
+
+  const now = new Date();
+  const trialEndAt = subscription.trial_end_at ? new Date(subscription.trial_end_at) : null;
+  const periodEndAt = subscription.current_period_end ? new Date(subscription.current_period_end) : null;
+
+  if (
+    subscription.status === 'trialing' &&
+    ((trialEndAt && now > trialEndAt) || (periodEndAt && now > periodEndAt))
+  ) {
+    await safeQuery(
+      `
+      UPDATE subscriptions
+      SET status = 'expired',
+          ended_at = NOW(),
+          updated_at = NOW(),
+          last_event_type = 'trial_expired',
+          last_event_at = NOW()
+      WHERE id = $1
+    `,
+      [subscription.id]
+    );
+    return { allowed: false, reason: 'Your free trial has ended. Please upgrade to continue generating.' };
+  }
+
+  await ensureUsagePeriodRow(subscription);
+  const usageResult = await safeQuery(
+    `
+    SELECT video_generations_used
+    FROM subscription_usage
+    WHERE subscription_id = $1
+      AND period_start = $2
+    LIMIT 1
+  `,
+    [subscription.id, subscription.current_period_start]
+  );
+  const used = Number(usageResult?.rows?.[0]?.video_generations_used || 0);
+  const limit = subscription.video_generations_limit == null
+    ? null
+    : Number(subscription.video_generations_limit);
+
+  if (limit != null && used >= limit) {
+    return {
+      allowed: false,
+      reason: `Trial limit reached (${used}/${limit} videos). Upgrade to continue.`,
+      usage: { used, limit },
+    };
+  }
+
+  return {
+    allowed: true,
+    usage: { used, limit },
+    subscriptionId: subscription.id,
+  };
+}
+
+export async function recordGenerationUsage({ clerkUserId, durationSeconds = 0, requestId }) {
+  if (!clerkUserId) return;
+  const subscription = await getActiveSubscription(clerkUserId);
+  if (!subscription) return;
+
+  await ensureUsagePeriodRow(subscription);
+  const seconds = Number(durationSeconds || 0);
+
+  await safeQuery(
+    `
+    UPDATE subscription_usage
+    SET
+      video_generations_used = video_generations_used + 1,
+      generation_seconds_used = generation_seconds_used + $4,
+      event_count = event_count + 1,
+      last_event_at = NOW(),
+      last_event_type = 'video_generate',
+      updated_at = NOW(),
+      usage_events_log = CASE
+        WHEN jsonb_array_length(usage_events_log) < 100
+          THEN usage_events_log || jsonb_build_array(
+            jsonb_build_object(
+              'type', 'video_generate',
+              'at', NOW(),
+              'seconds', $4,
+              'request_id', $5
+            )
+          )
+        ELSE usage_events_log
+      END
+    WHERE subscription_id = $1
+      AND user_id = $2
+      AND period_start = $3
+  `,
+    [
+      subscription.id,
+      clerkUserId,
+      subscription.current_period_start,
+      seconds,
+      requestId || null,
+    ]
+  );
+
+  await safeQuery(
+    `
+    UPDATE subscriptions
+    SET
+      last_event_type = 'video_generate',
+      last_event_id = $2,
+      last_event_at = NOW(),
+      updated_at = NOW()
+    WHERE id = $1
+  `,
+    [subscription.id, requestId || null]
+  );
+}

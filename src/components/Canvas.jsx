@@ -170,6 +170,11 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating }) => {
                     const promptUsed = (msg.refinedPrompt || msg.prompt || '').trim();
                     const promptUsedBlocks = parsePromptBlocks(promptUsed);
                     const headerPrompt = msg.prompt === 'Generating final video...' ? 'Final video generation' : msg.prompt;
+                    const aspectClass = msg.ratio === '9:16'
+                        ? 'aspect-[9/16]'
+                        : msg.ratio === '1:1'
+                            ? 'aspect-square'
+                            : 'aspect-video';
                     return (
                         <div key={msg.id} className="group animate-in fade-in slide-in-from-bottom-8 duration-700 ease-out">
                             {/* Prompt Header */}
@@ -213,7 +218,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating }) => {
 
                             {/* Video / Loading State Container */}
                             {showMediaFrame && (
-                                <div className="relative w-full max-w-3xl aspect-video bg-black rounded-xl overflow-hidden shadow-2xl border border-gray-800/50 group-hover:border-indigo-500/30 transition-all duration-500 mx-auto">
+                                <div className={`relative w-full max-w-3xl ${aspectClass} bg-black rounded-xl overflow-hidden shadow-2xl border border-gray-800/50 group-hover:border-indigo-500/30 transition-all duration-500 mx-auto`}>
                                     {/* Background Glow */}
                                     <div className="absolute -inset-1 bg-gradient-to-r from-blue-600 to-purple-600 opacity-0 blur-xl group-hover:opacity-10 transition-opacity duration-1000"></div>
 
@@ -240,7 +245,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating }) => {
                                             <img
                                                 src={msg.imageUrl}
                                                 alt={msg.prompt}
-                                                className="w-full h-full object-cover relative z-10"
+                                                className="w-full h-full object-contain relative z-10 bg-black"
                                             />
                                             {msg.generatedText && (
                                                 <div className="absolute bottom-4 left-4 right-4 p-3 z-20 pointer-events-none bg-black/40 backdrop-blur-md rounded-lg opacity-0 group-hover/image:opacity-100 transition-opacity duration-500 border border-white/5">
@@ -259,7 +264,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating }) => {
                                                 src={msg.videoUrl}
                                                 controls
                                                 autoPlay={index === messages.length - 1} // Only autoplay if it's the last message
-                                                className="w-full h-full object-cover relative z-10"
+                                                className="w-full h-full object-contain relative z-10 bg-black"
                                             />
                                             {msg.generatedText && (
                                                 <div className="absolute bottom-4 left-4 right-4 p-3 z-20 pointer-events-none bg-black/40 backdrop-blur-md rounded-lg opacity-0 group-hover/video:opacity-100 transition-opacity duration-500 border border-white/5">

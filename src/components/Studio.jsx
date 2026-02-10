@@ -122,6 +122,7 @@ function Studio() {
                             prompt: "Generating final video...",
                             isGenerating: true,
                             videoUrl: null,
+                            ratio,
                             refinedPrompt: refinedPromptText || '',
                             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                         });
@@ -193,6 +194,7 @@ function Studio() {
             videoUrl: null,
             imageUrl: null,
             generatedText: null,
+            ratio,
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         };
 

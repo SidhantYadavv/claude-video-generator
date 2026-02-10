@@ -6,11 +6,13 @@ import { GoogleAuth } from 'google-auth-library';
 import { Storage } from '@google-cloud/storage';
 import {
   addAgentMemoryEntry,
+  checkGenerateAllowed,
   createGenerateRequest,
   ensureSchema,
   getRecentAgentMemory,
   markGenerateFailure,
   markGenerateSuccess,
+  recordGenerationUsage,
   upsertUser,
 } from './db.js';
 
@@ -77,6 +79,15 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
         user?.username ||
         null;
       await upsertUser({ clerkUserId: userId, email: primaryEmail, fullName });
+    }
+
+    const shouldEnforceUsageLimit = !previewOnly && Boolean(userResponse);
+    if (shouldEnforceUsageLimit && userId) {
+      const allowance = await checkGenerateAllowed({ clerkUserId: userId });
+      if (!allowance.allowed) {
+        res.status(402).send(allowance.reason || 'Usage limit reached.');
+        return;
+      }
     }
 
     // Create Request Record (Only on first turn or video generation?)
@@ -183,6 +194,13 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
         // TODO: schema update needed for: title, description, tags, enhanced_prompt
         // We'll pass them to DB function, but ensure DB accepts them first or update schema
       });
+      if (userId) {
+        await recordGenerationUsage({
+          clerkUserId: userId,
+          durationSeconds: Number(durationSeconds || 0),
+          requestId,
+        });
+      }
       await addAgentMemoryEntry({
         clerkUserId: userId || 'unknown',
         conversationId,

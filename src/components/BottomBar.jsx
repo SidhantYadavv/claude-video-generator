@@ -74,11 +74,11 @@ const BottomBar = ({
                                             <div>
                                                 <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Model</label>
                                                 <select
-                                                    value={model} onChange={(e) => setModel(e.target.value)}
+                                                    value={model}
+                                                    onChange={() => setModel('Veo 3.1')}
                                                     className="w-full bg-brand-dark border border-gray-600 rounded p-1.5 text-xs text-white outline-none"
                                                 >
                                                     <option>Veo 3.1</option>
-                                                    <option>Sora v2</option>
                                                 </select>
                                             </div>
                                             {/* Ratio */}
@@ -100,7 +100,7 @@ const BottomBar = ({
                                             <div>
                                                 <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Duration: {duration}</label>
                                                 <input
-                                                    type="range" min="4" max="16" step="4"
+                                                    type="range" min="4" max="8" step="4"
                                                     className="w-full accent-brand-accent h-1 bg-gray-700 rounded-lg appearance-none cursor-pointer"
                                                     value={parseInt(duration)}
                                                     onChange={(e) => setDuration(`${e.target.value}s`)}

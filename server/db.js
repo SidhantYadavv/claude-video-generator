@@ -194,6 +194,59 @@ export async function ensureSchema() {
       CREATE INDEX IF NOT EXISTS idx_subscription_usage_period ON subscription_usage(period_start, period_end);
     `);
 
+    // One-time cleanup: merge duplicate usage rows per subscription into one row.
+    await pool.query(
+      `
+      WITH merged AS (
+        SELECT
+          subscription_id,
+          (MIN(id::text))::uuid AS keep_id,
+          MIN(period_start) AS period_start,
+          MAX(period_end) AS period_end,
+          SUM(video_generations_used) AS video_generations_used,
+          SUM(generation_seconds_used) AS generation_seconds_used,
+          SUM(storage_mb_used) AS storage_mb_used,
+          SUM(event_count) AS event_count,
+          MAX(last_event_at) AS last_event_at,
+          MAX(updated_at) AS updated_at
+        FROM subscription_usage
+        GROUP BY subscription_id
+      )
+      UPDATE subscription_usage su
+      SET
+        period_start = m.period_start,
+        period_end = m.period_end,
+        video_generations_used = m.video_generations_used,
+        generation_seconds_used = m.generation_seconds_used,
+        storage_mb_used = m.storage_mb_used,
+        event_count = m.event_count,
+        last_event_at = m.last_event_at,
+        updated_at = m.updated_at
+      FROM merged m
+      WHERE su.id = m.keep_id
+    `
+    );
+
+    await pool.query(
+      `
+      DELETE FROM subscription_usage su
+      USING (
+        SELECT id,
+          ROW_NUMBER() OVER (PARTITION BY subscription_id ORDER BY created_at ASC, id ASC) AS rn
+        FROM subscription_usage
+      ) ranked
+      WHERE su.id = ranked.id
+        AND ranked.rn > 1
+    `
+    );
+
+    await pool.query(
+      `
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_subscription_usage_one_row_per_subscription
+      ON subscription_usage(subscription_id)
+    `
+    );
+
     // One-time cleanup: if duplicate active subscriptions exist for the same user,
     // keep the newest and expire the others.
     await pool.query(
@@ -537,8 +590,113 @@ async function getActiveSubscription(clerkUserId) {
   return result?.rows?.[0] || null;
 }
 
+async function enforceSingleActiveSubscription(clerkUserId) {
+  if (!clerkUserId) return;
+  await safeQuery(
+    `
+    WITH ranked AS (
+      SELECT
+        id,
+        ROW_NUMBER() OVER (ORDER BY created_at DESC, id DESC) AS rn
+      FROM subscriptions
+      WHERE user_id = $1
+        AND status IN ('trialing', 'active', 'past_due')
+    )
+    UPDATE subscriptions s
+    SET
+      status = 'expired',
+      ended_at = COALESCE(s.ended_at, NOW()),
+      updated_at = NOW(),
+      last_event_type = 'dedup_expired',
+      last_event_at = NOW()
+    FROM ranked r
+    WHERE s.id = r.id
+      AND r.rn > 1
+  `,
+    [clerkUserId]
+  );
+}
+
 async function ensureUsagePeriodRow(subscription) {
   if (!subscription?.id) return;
+  await safeQuery(
+    `
+    WITH per_sub AS (
+      SELECT
+        subscription_id,
+        (MIN(id::text))::uuid AS keep_id,
+        MIN(period_start) AS period_start,
+        MAX(period_end) AS period_end,
+        SUM(video_generations_used) AS video_generations_used,
+        SUM(generation_seconds_used) AS generation_seconds_used,
+        SUM(storage_mb_used) AS storage_mb_used,
+        SUM(event_count) AS event_count,
+        MAX(last_event_at) AS last_event_at,
+        MAX(updated_at) AS updated_at
+      FROM subscription_usage
+      WHERE subscription_id = $1
+      GROUP BY subscription_id
+    )
+    UPDATE subscription_usage su
+    SET
+      period_start = p.period_start,
+      period_end = p.period_end,
+      video_generations_used = p.video_generations_used,
+      generation_seconds_used = p.generation_seconds_used,
+      storage_mb_used = p.storage_mb_used,
+      event_count = p.event_count,
+      last_event_at = p.last_event_at,
+      updated_at = p.updated_at
+    FROM per_sub p
+    WHERE su.id = p.keep_id
+  `,
+    [subscription.id]
+  );
+
+  await safeQuery(
+    `
+    DELETE FROM subscription_usage su
+    USING (
+      SELECT id,
+        ROW_NUMBER() OVER (PARTITION BY subscription_id ORDER BY created_at ASC, id ASC) AS rn
+      FROM subscription_usage
+      WHERE subscription_id = $1
+    ) ranked
+    WHERE su.id = ranked.id
+      AND ranked.rn > 1
+  `,
+    [subscription.id]
+  );
+
+  const updateResult = await safeQuery(
+    `
+    WITH target AS (
+      SELECT id
+      FROM subscription_usage
+      WHERE subscription_id = $1
+      ORDER BY created_at ASC, id ASC
+      LIMIT 1
+    )
+    UPDATE subscription_usage su
+    SET
+      user_id = $2::text,
+      period_start = $3::timestamptz,
+      period_end = $4::timestamptz,
+      updated_at = NOW()
+    FROM target t
+    WHERE su.id = t.id
+    RETURNING su.id
+  `,
+    [
+      subscription.id,
+      subscription.user_id,
+      subscription.current_period_start,
+      subscription.current_period_end,
+    ]
+  );
+
+  if (updateResult?.rowCount > 0) return;
+
   await safeQuery(
     `
     INSERT INTO subscription_usage (
@@ -547,9 +705,13 @@ async function ensureUsagePeriodRow(subscription) {
       period_start,
       period_end
     )
-    VALUES ($1, $2, $3, $4)
-    ON CONFLICT (subscription_id, period_start)
-    DO NOTHING
+    VALUES ($1::uuid, $2::text, $3::timestamptz, $4::timestamptz)
+    ON CONFLICT (subscription_id)
+    DO UPDATE SET
+      user_id = EXCLUDED.user_id,
+      period_start = EXCLUDED.period_start,
+      period_end = EXCLUDED.period_end,
+      updated_at = NOW()
   `,
     [
       subscription.id,
@@ -566,6 +728,7 @@ export async function checkGenerateAllowed({ clerkUserId }) {
   }
 
   await ensureFreeTrialSubscription(clerkUserId);
+  await enforceSingleActiveSubscription(clerkUserId);
   const subscription = await getActiveSubscription(clerkUserId);
   if (!subscription) {
     return { allowed: false, reason: 'No active subscription found for this user.' };
@@ -597,13 +760,11 @@ export async function checkGenerateAllowed({ clerkUserId }) {
   await ensureUsagePeriodRow(subscription);
   const usageResult = await safeQuery(
     `
-    SELECT video_generations_used
+    SELECT COALESCE(SUM(video_generations_used), 0) AS video_generations_used
     FROM subscription_usage
     WHERE subscription_id = $1
-      AND period_start = $2
-    LIMIT 1
   `,
-    [subscription.id, subscription.current_period_start]
+    [subscription.id]
   );
   const used = Number(usageResult?.rows?.[0]?.video_generations_used || 0);
   const limit = subscription.video_generations_limit == null
@@ -627,53 +788,120 @@ export async function checkGenerateAllowed({ clerkUserId }) {
 
 export async function recordGenerationUsage({ clerkUserId, durationSeconds = 0, requestId }) {
   if (!clerkUserId) return;
+  await enforceSingleActiveSubscription(clerkUserId);
   const subscription = await getActiveSubscription(clerkUserId);
   if (!subscription) return;
-
   await ensureUsagePeriodRow(subscription);
+
   const seconds = Number(durationSeconds || 0);
 
-  await safeQuery(
+  const updateResult = await safeQuery(
     `
-    UPDATE subscription_usage
+    WITH target AS (
+      SELECT id
+      FROM subscription_usage
+      WHERE subscription_id = $1
+      ORDER BY created_at ASC, id ASC
+      LIMIT 1
+    )
+    UPDATE subscription_usage su
     SET
-      video_generations_used = video_generations_used + 1,
-      generation_seconds_used = generation_seconds_used + $4,
-      event_count = event_count + 1,
+      video_generations_used = su.video_generations_used + 1,
+      generation_seconds_used = su.generation_seconds_used + $5::integer,
+      event_count = su.event_count + 1,
+      period_start = $3::timestamptz,
+      period_end = $4::timestamptz,
       last_event_at = NOW(),
       last_event_type = 'video_generate',
       updated_at = NOW(),
       usage_events_log = CASE
-        WHEN jsonb_array_length(usage_events_log) < 100
-          THEN usage_events_log || jsonb_build_array(
+        WHEN jsonb_array_length(su.usage_events_log) < 100
+          THEN su.usage_events_log || jsonb_build_array(
             jsonb_build_object(
               'type', 'video_generate',
               'at', NOW(),
-              'seconds', $4,
-              'request_id', $5
+              'seconds', $5::integer,
+              'request_id', $6::text
             )
           )
-        ELSE usage_events_log
+        ELSE su.usage_events_log
       END
-    WHERE subscription_id = $1
-      AND user_id = $2
-      AND period_start = $3
+    FROM target t
+    WHERE su.id = t.id
+    RETURNING su.id
   `,
     [
       subscription.id,
       clerkUserId,
       subscription.current_period_start,
+      subscription.current_period_end,
       seconds,
       requestId || null,
     ]
   );
+
+  if (!(updateResult?.rowCount > 0)) {
+    await safeQuery(
+    `
+    INSERT INTO subscription_usage (
+      subscription_id,
+      user_id,
+      period_start,
+      period_end,
+      video_generations_used,
+      generation_seconds_used,
+      event_count,
+      last_event_at,
+      last_event_type,
+      usage_events_log
+    )
+    VALUES (
+      $1::uuid,
+      $2::text,
+      $3::timestamptz,
+      $4::timestamptz,
+      1,
+      $5::integer,
+      1,
+      NOW(),
+      'video_generate',
+      jsonb_build_array(
+        jsonb_build_object(
+          'type', 'video_generate',
+          'at', NOW(),
+          'seconds', $5::integer,
+          'request_id', $6::text
+      )
+      )
+    )
+    ON CONFLICT (subscription_id)
+    DO UPDATE SET
+      video_generations_used = subscription_usage.video_generations_used + 1,
+      generation_seconds_used = subscription_usage.generation_seconds_used + EXCLUDED.generation_seconds_used,
+      event_count = subscription_usage.event_count + 1,
+      period_start = EXCLUDED.period_start,
+      period_end = EXCLUDED.period_end,
+      last_event_at = NOW(),
+      last_event_type = 'video_generate',
+      updated_at = NOW()
+  `,
+      [
+        subscription.id,
+        clerkUserId,
+        subscription.current_period_start,
+        subscription.current_period_end,
+        seconds,
+        requestId || null,
+      ]
+    );
+  }
 
   await safeQuery(
     `
     UPDATE subscriptions
     SET
       last_event_type = 'video_generate',
-      last_event_id = $2,
+      last_event_id = $2::text,
       last_event_at = NOW(),
       updated_at = NOW()
     WHERE id = $1

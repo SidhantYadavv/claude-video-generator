@@ -106,6 +106,21 @@ const BottomBar = ({
                                                     onChange={(e) => setDuration(`${e.target.value}s`)}
                                                 />
                                             </div>
+                                            {/* Resolution */}
+                                            <div>
+                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Resolution</label>
+                                                <div className="flex gap-2 text-xs">
+                                                    {['720p', '1080p'].map((res) => (
+                                                        <button
+                                                            key={res}
+                                                            onClick={() => setResolution(res)}
+                                                            className={`px-2 py-1 rounded ${resolution === res ? 'bg-brand-accent text-white' : 'bg-gray-700 text-gray-300'}`}
+                                                        >
+                                                            {res}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
                                         </div>
                                         {/* Arrow pointing down */}
                                         <div className="absolute -bottom-2 right-8 w-4 h-4 bg-brand-panel border-r border-b border-gray-700 transform rotate-45"></div>

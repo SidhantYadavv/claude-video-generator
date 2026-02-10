@@ -233,7 +233,10 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
       await upsertUser({ clerkUserId: userId, email: primaryEmail, fullName });
     }
 
-    const shouldEnforceUsageLimit = !previewOnly && Boolean(userResponse);
+    const shouldEnforceUsageLimit =
+      !previewOnly &&
+      (Boolean(refinedPrompt && String(refinedPrompt).trim()) ||
+        Boolean(userResponse && String(userResponse).trim()));
     if (shouldEnforceUsageLimit && userId) {
       const allowance = await checkGenerateAllowed({ clerkUserId: userId });
       if (!allowance.allowed) {
@@ -258,6 +261,15 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
         promptEnhancement: Boolean(promptEnhancement),
         watermark: Boolean(watermark),
         // TODO: Add 'status' column update for 'planning', 'clarifying'
+      });
+    }
+
+    // Count usage when the user starts final video generation (before long-running call).
+    if (shouldEnforceUsageLimit && userId) {
+      await recordGenerationUsage({
+        clerkUserId: userId,
+        durationSeconds: Number(durationSeconds || 0),
+        requestId,
       });
     }
 
@@ -348,13 +360,6 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
         // TODO: schema update needed for: title, description, tags, enhanced_prompt
         // We'll pass them to DB function, but ensure DB accepts them first or update schema
       });
-      if (userId) {
-        await recordGenerationUsage({
-          clerkUserId: userId,
-          durationSeconds: Number(durationSeconds || 0),
-          requestId,
-        });
-      }
       await addAgentMemoryEntry({
         clerkUserId: userId || 'unknown',
         conversationId,

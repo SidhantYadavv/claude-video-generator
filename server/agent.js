@@ -22,6 +22,58 @@ const isModelNotFoundError = (error) => {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const stripHtmlTags = (value = '') => value.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+
+const decodeDuckDuckGoUrl = (href = '') => {
+    try {
+        const absolute = href.startsWith('http') ? href : `https://duckduckgo.com${href}`;
+        const parsed = new URL(absolute);
+        const redirected = parsed.searchParams.get('uddg');
+        return redirected ? decodeURIComponent(redirected) : absolute;
+    } catch {
+        return href;
+    }
+};
+
+const groundedSearch = async (query, maxResults = 4) => {
+    if (!query || !query.trim()) return [];
+    try {
+        const searchUrl = `https://duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+        const response = await fetch(searchUrl, {
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (compatible; Veo3Gen/1.0)',
+            },
+        });
+        if (!response.ok) return [];
+        const html = await response.text();
+
+        const linkRegex = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+        const snippetRegex = /<a[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi;
+
+        const links = [];
+        let match;
+        while ((match = linkRegex.exec(html)) !== null && links.length < maxResults) {
+            links.push({
+                url: decodeDuckDuckGoUrl(match[1]),
+                title: stripHtmlTags(match[2]),
+            });
+        }
+
+        const snippets = [];
+        while ((match = snippetRegex.exec(html)) !== null && snippets.length < maxResults) {
+            snippets.push(stripHtmlTags(match[1]));
+        }
+
+        return links.map((item, index) => ({
+            ...item,
+            snippet: snippets[index] || '',
+        }));
+    } catch (error) {
+        console.warn('[Agent] Grounded search failed:', error instanceof Error ? error.message : String(error));
+        return [];
+    }
+};
+
 const findPredictionPayload = (value) => {
     if (!value) return null;
     if (Array.isArray(value)) {
@@ -178,6 +230,49 @@ export const generateVideoFlow = ai.defineFlow(
             const intent = intentResponse.text.trim().toLowerCase().includes('business') ? 'business' : 'creative';
             console.log(`[Agent] Intent classified as: ${intent}`);
 
+            // Step 1.5: Decide whether to run grounded web research
+            let groundingContext = '';
+            if (intent === 'business') {
+                const groundingDecision = await safeGenerate({
+                    prompt: `You are determining if web grounding is needed before proposing a video ad plan.
+
+User request: "${prompt}"
+Prior Conversation Context:
+${memoryContext || 'None'}
+
+Return strict JSON only:
+{
+  "need_grounding": true|false,
+  "search_query": "short query if needed"
+}
+
+Rules:
+- Use grounding when the request references a specific business/brand or niche where factual positioning matters.
+- Skip grounding when the request is generic and no specific brand or market is named.
+`,
+                });
+
+                let needGrounding = false;
+                let searchQuery = '';
+                try {
+                    const parsed = JSON.parse((groundingDecision.text.match(/\{[\s\S]*\}/) || [null])[0] || '{}');
+                    needGrounding = Boolean(parsed.need_grounding);
+                    searchQuery = String(parsed.search_query || '').trim();
+                } catch {
+                    // fall through; keep defaults
+                }
+
+                if (needGrounding && searchQuery) {
+                    const groundedResults = await groundedSearch(searchQuery, 4);
+                    if (groundedResults.length > 0) {
+                        groundingContext = groundedResults
+                            .map((r, i) => `${i + 1}. ${r.title}\nURL: ${r.url}\nSnippet: ${r.snippet || 'N/A'}`)
+                            .join('\n\n');
+                        console.log(`[Agent] Grounded research collected (${groundedResults.length} sources).`);
+                    }
+                }
+            }
+
             // Step 2: Research (Simulation of Search/Knowledge)
             let researchInsights = '';
             if (intent === 'business') {
@@ -185,6 +280,8 @@ export const generateVideoFlow = ai.defineFlow(
                     prompt: `You are a marketing strategist. The user wants a video for: "${prompt}".
           Prior Conversation Context:
           ${memoryContext || 'None'}
+          Grounded Sources (if available):
+          ${groundingContext || 'None'}
           Search your knowledge base for successful competitor video ads or industry standards for this specific niche.
           Summarize 3 key visual elements or themes that successful ads in this space use.
           Output a concise bullet list.`,
@@ -207,17 +304,25 @@ export const generateVideoFlow = ai.defineFlow(
                 prompt: `You are a Creative Director. You are helping a user create a video for: "${prompt}".
         Prior Conversation Context:
         ${memoryContext || 'None'}
+        Grounded Sources:
+        ${groundingContext || 'None'}
         
         Using these insights:
         ${researchInsights}
         
-        1.  Create a brief "Video Production Plan" (1-2 sentences).
-        2.  Ask ONE single, crucial clarification question or offer a choice (A vs B) to refine the user's vision before production. 
-            For business, ask about the angle/tone. For creative, ask about the style.
+        1. Create a brief "Video Production Plan" (2-3 sentences), in plain reader-friendly language.
+        2. Ask one key direction question with explicit choices:
+           A) [option]
+           B) [option]
+        3. Add 3-6 short clarification bullets only if information is missing (target audience, offer, goal, CTA, tone, proof points, duration).
+        4. If grounded sources were provided, mention that research briefly in one sentence.
             
         Output in this format:
         **Plan**: [Your Plan]
-        **Question**: [Your Question]
+        **Question**: [A/B question]
+        **Clarifications**:
+        - [...]
+        - [...]
         `,
             });
 

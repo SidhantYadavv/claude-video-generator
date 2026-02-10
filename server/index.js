@@ -72,7 +72,11 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
       // ... (user upsert logic same) ...
       const user = await clerkClient.users.getUser(userId);
       const primaryEmail = user?.emailAddresses?.[0]?.emailAddress;
-      await upsertUser({ clerkUserId: userId, email: primaryEmail });
+      const fullName =
+        [user?.firstName, user?.lastName].filter(Boolean).join(' ').trim() ||
+        user?.username ||
+        null;
+      await upsertUser({ clerkUserId: userId, email: primaryEmail, fullName });
     }
 
     // Create Request Record (Only on first turn or video generation?)

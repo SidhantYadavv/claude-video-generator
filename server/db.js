@@ -4,6 +4,10 @@ import { URL } from 'url';
 
 const shouldUseSsl = process.env.PGSSL === 'true';
 const useIamAuth = process.env.USE_IAM_AUTH === 'true';
+const defaultTrialDays = Number(process.env.DEFAULT_TRIAL_DAYS || 14);
+const defaultTrialVideoLimit = Number(process.env.TRIAL_VIDEO_GENERATIONS_LIMIT || 20);
+const defaultTrialSecondsLimit = Number(process.env.TRIAL_GENERATION_SECONDS_LIMIT || 240);
+const defaultTrialStorageMbLimit = Number(process.env.TRIAL_STORAGE_MB_LIMIT || 2048);
 
 let pool = null;
 
@@ -79,8 +83,12 @@ export async function ensureSchema() {
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         clerk_user_id TEXT UNIQUE NOT NULL,
         email TEXT,
+        full_name TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      ALTER TABLE users
+      ADD COLUMN IF NOT EXISTS full_name TEXT;
 
       CREATE TABLE IF NOT EXISTS generate_requests (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -110,23 +118,190 @@ export async function ensureSchema() {
 
       CREATE INDEX IF NOT EXISTS idx_agent_memory_user_conversation_created
       ON agent_memory_entries (clerk_user_id, conversation_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS plans (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        code TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        price_cents INTEGER NOT NULL DEFAULT 0,
+        billing_interval TEXT NOT NULL DEFAULT 'month',
+        trial_days INTEGER NOT NULL DEFAULT 0,
+        video_generations_limit INTEGER,
+        generation_seconds_limit INTEGER,
+        storage_mb_limit NUMERIC(12,2),
+        is_active BOOLEAN NOT NULL DEFAULT true,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS subscriptions (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id TEXT NOT NULL,
+        plan_id UUID NOT NULL REFERENCES plans(id),
+        status TEXT NOT NULL CHECK (status IN ('trialing', 'active', 'past_due', 'canceled', 'expired', 'paused')),
+        provider TEXT NOT NULL DEFAULT 'internal',
+        provider_customer_id TEXT,
+        provider_subscription_id TEXT UNIQUE,
+        started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        trial_end_at TIMESTAMPTZ,
+        current_period_start TIMESTAMPTZ NOT NULL,
+        current_period_end TIMESTAMPTZ NOT NULL,
+        cancel_at_period_end BOOLEAN NOT NULL DEFAULT false,
+        canceled_at TIMESTAMPTZ,
+        ended_at TIMESTAMPTZ,
+        last_event_type TEXT,
+        last_event_id TEXT,
+        last_event_at TIMESTAMPTZ,
+        billing_event_log JSONB NOT NULL DEFAULT '[]'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_subscriptions_user_id ON subscriptions(user_id);
+      CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status);
+
+      CREATE TABLE IF NOT EXISTS subscription_usage (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        subscription_id UUID NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL,
+        period_start TIMESTAMPTZ NOT NULL,
+        period_end TIMESTAMPTZ NOT NULL,
+        video_generations_used INTEGER NOT NULL DEFAULT 0,
+        generation_seconds_used INTEGER NOT NULL DEFAULT 0,
+        storage_mb_used NUMERIC(12,2) NOT NULL DEFAULT 0,
+        event_count INTEGER NOT NULL DEFAULT 0,
+        last_event_at TIMESTAMPTZ,
+        last_event_type TEXT,
+        usage_events_log JSONB NOT NULL DEFAULT '[]'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE(subscription_id, period_start)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_subscription_usage_user_id ON subscription_usage(user_id);
+      CREATE INDEX IF NOT EXISTS idx_subscription_usage_period ON subscription_usage(period_start, period_end);
     `);
+
+    await pool.query(
+      `
+      INSERT INTO plans (
+        code,
+        name,
+        price_cents,
+        billing_interval,
+        trial_days,
+        video_generations_limit,
+        generation_seconds_limit,
+        storage_mb_limit,
+        is_active
+      )
+      VALUES ($1, $2, 0, 'month', $3, $4, $5, $6, true)
+      ON CONFLICT (code)
+      DO UPDATE SET
+        trial_days = EXCLUDED.trial_days,
+        video_generations_limit = EXCLUDED.video_generations_limit,
+        generation_seconds_limit = EXCLUDED.generation_seconds_limit,
+        storage_mb_limit = EXCLUDED.storage_mb_limit,
+        is_active = true,
+        updated_at = NOW()
+    `,
+      [
+        'free_trial',
+        'Free Trial',
+        defaultTrialDays,
+        defaultTrialVideoLimit,
+        defaultTrialSecondsLimit,
+        defaultTrialStorageMbLimit,
+      ]
+    );
+
     console.log('Database schema ensured.');
   } catch (err) {
     console.warn('Failed to ensure schema (continuing without DB):', err.message);
   }
 }
 
-export async function upsertUser({ clerkUserId, email }) {
+async function ensureFreeTrialSubscription(clerkUserId) {
+  if (!clerkUserId) return;
+
   await safeQuery(
     `
-    INSERT INTO users (clerk_user_id, email)
-    VALUES ($1, $2)
-    ON CONFLICT (clerk_user_id)
-    DO UPDATE SET email = EXCLUDED.email
+    WITH active_existing AS (
+      SELECT 1
+      FROM subscriptions s
+      WHERE s.user_id = $1
+        AND s.status IN ('trialing', 'active', 'past_due')
+      LIMIT 1
+    ),
+    selected_plan AS (
+      SELECT id, trial_days
+      FROM plans
+      WHERE code = 'free_trial' AND is_active = true
+      LIMIT 1
+    ),
+    inserted AS (
+      INSERT INTO subscriptions (
+        user_id,
+        plan_id,
+        status,
+        provider,
+        started_at,
+        trial_end_at,
+        current_period_start,
+        current_period_end
+      )
+      SELECT
+        $1,
+        p.id,
+        'trialing',
+        'internal',
+        NOW(),
+        NOW() + (p.trial_days || ' days')::interval,
+        NOW(),
+        NOW() + (p.trial_days || ' days')::interval
+      FROM selected_plan p
+      WHERE NOT EXISTS (SELECT 1 FROM active_existing)
+      RETURNING id
+    )
+    INSERT INTO subscription_usage (
+      subscription_id,
+      user_id,
+      period_start,
+      period_end
+    )
+    SELECT
+      s.id,
+      $1,
+      s.current_period_start,
+      s.current_period_end
+    FROM subscriptions s
+    WHERE s.user_id = $1
+      AND s.status = 'trialing'
+      AND NOT EXISTS (
+        SELECT 1
+        FROM subscription_usage su
+        WHERE su.subscription_id = s.id
+          AND su.period_start = s.current_period_start
+      )
   `,
-    [clerkUserId, email || null]
+    [clerkUserId]
   );
+}
+
+export async function upsertUser({ clerkUserId, email, fullName }) {
+  await safeQuery(
+    `
+    INSERT INTO users (clerk_user_id, email, full_name)
+    VALUES ($1, $2, $3)
+    ON CONFLICT (clerk_user_id)
+    DO UPDATE SET
+      email = EXCLUDED.email,
+      full_name = COALESCE(EXCLUDED.full_name, users.full_name)
+  `,
+    [clerkUserId, email || null, fullName || null]
+  );
+
+  await ensureFreeTrialSubscription(clerkUserId);
 }
 
 export async function createGenerateRequest(payload) {

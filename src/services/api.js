@@ -2,6 +2,7 @@ export const generateVideo = async ({
     prompt,
     userResponse, // New param
     previousPlan, // New param
+    conversationId,
     model,
     ratio,
     durationSeconds,
@@ -24,6 +25,7 @@ export const generateVideo = async ({
                 prompt,
                 userResponse,
                 previousPlan,
+                conversationId,
                 model,
                 ratio,
                 durationSeconds,

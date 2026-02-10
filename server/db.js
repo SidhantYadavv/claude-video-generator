@@ -98,6 +98,18 @@ export async function ensureSchema() {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         completed_at TIMESTAMPTZ
       );
+
+      CREATE TABLE IF NOT EXISTS agent_memory_entries (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        clerk_user_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agent_memory_user_conversation_created
+      ON agent_memory_entries (clerk_user_id, conversation_id, created_at DESC);
     `);
     console.log('Database schema ensured.');
   } catch (err) {
@@ -183,4 +195,36 @@ export async function markGenerateFailure({ requestId, error }) {
   `,
     [requestId, error || 'Unknown error']
   );
+}
+
+export async function addAgentMemoryEntry({ clerkUserId, conversationId, role, content }) {
+  if (!clerkUserId || !conversationId || !role || !content) return;
+  await safeQuery(
+    `
+    INSERT INTO agent_memory_entries (
+      clerk_user_id,
+      conversation_id,
+      role,
+      content
+    )
+    VALUES ($1, $2, $3, $4)
+  `,
+    [clerkUserId, conversationId, role, content]
+  );
+}
+
+export async function getRecentAgentMemory({ clerkUserId, conversationId, limit = 12 }) {
+  if (!clerkUserId || !conversationId) return [];
+  const safeLimit = Math.max(1, Math.min(Number(limit) || 12, 50));
+  const result = await safeQuery(
+    `
+    SELECT role, content, created_at
+    FROM agent_memory_entries
+    WHERE clerk_user_id = $1 AND conversation_id = $2
+    ORDER BY created_at DESC
+    LIMIT $3
+  `,
+    [clerkUserId, conversationId, safeLimit]
+  );
+  return result?.rows?.reverse?.() || [];
 }

@@ -5,8 +5,10 @@ import { clerkMiddleware, clerkClient, requireAuth, getAuth } from '@clerk/expre
 import { GoogleAuth } from 'google-auth-library';
 import { Storage } from '@google-cloud/storage';
 import {
+  addAgentMemoryEntry,
   createGenerateRequest,
   ensureSchema,
+  getRecentAgentMemory,
   markGenerateFailure,
   markGenerateSuccess,
   upsertUser,
@@ -30,7 +32,18 @@ app.get('/health', (_req, res) => {
 });
 
 app.post('/api/generate', requireAuth(), async (req, res) => {
-  const { prompt, userResponse, model, ratio, durationSeconds, resolution, promptEnhancement, watermark } =
+  const {
+    prompt,
+    userResponse,
+    previousPlan,
+    model,
+    ratio,
+    durationSeconds,
+    resolution,
+    promptEnhancement,
+    watermark,
+    conversationId = 'default',
+  } =
     req.body ?? {};
 
   if (!prompt || typeof prompt !== 'string') {
@@ -78,10 +91,21 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
     // Invoke Genkit Agent
     // We import the flow dynamically or use runFlow
     const { generateVideoFlow } = await import('./agent.js');
+    const memoryRows = await getRecentAgentMemory({
+      clerkUserId: userId || 'unknown',
+      conversationId,
+      limit: 12,
+    });
+    const memoryContext = memoryRows
+      .map((row) => `[${row.role}] ${String(row.content || '').slice(0, 280)}`)
+      .join('\n')
+      .slice(0, 3000);
 
     const flowRunResult = await generateVideoFlow.run({
       prompt,
       userResponse, // Pass user answer if available (Phase 2)
+      previousPlan,
+      memoryContext,
       model,
       ratio,
       durationSeconds,
@@ -103,6 +127,19 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
 
     // Check result type
     if (result.type === 'plan') {
+      await addAgentMemoryEntry({
+        clerkUserId: userId || 'unknown',
+        conversationId,
+        role: 'user_prompt',
+        content: prompt,
+      });
+      await addAgentMemoryEntry({
+        clerkUserId: userId || 'unknown',
+        conversationId,
+        role: 'agent_plan',
+        content: result.content || '',
+      });
+
       // Return JSON plan/question to frontend
       res.json({
         type: 'plan',
@@ -127,6 +164,28 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
         // TODO: schema update needed for: title, description, tags, enhanced_prompt
         // We'll pass them to DB function, but ensure DB accepts them first or update schema
       });
+      await addAgentMemoryEntry({
+        clerkUserId: userId || 'unknown',
+        conversationId,
+        role: userResponse ? 'user_reply' : 'user_prompt',
+        content: userResponse || prompt,
+      });
+      if (result?.metadata?.enhanced_prompt) {
+        await addAgentMemoryEntry({
+          clerkUserId: userId || 'unknown',
+          conversationId,
+          role: 'final_prompt',
+          content: result.metadata.enhanced_prompt,
+        });
+      }
+      if (result?.metadata?.title || result?.metadata?.description) {
+        await addAgentMemoryEntry({
+          clerkUserId: userId || 'unknown',
+          conversationId,
+          role: 'video_meta',
+          content: `Title: ${result.metadata?.title || 'Generated Video'} | Description: ${result.metadata?.description || ''}`,
+        });
+      }
 
       if (result.videoBytes) {
         const buffer = Buffer.from(result.videoBytes, 'base64');
@@ -178,6 +237,12 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
   } catch (error) {
     // ... error handling ...
     console.error('Generation Error:', error);
+    if (requestId) {
+      await markGenerateFailure({
+        requestId,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      });
+    }
     res.status(500).send(error instanceof Error ? error.message : 'Unknown error');
   }
 });

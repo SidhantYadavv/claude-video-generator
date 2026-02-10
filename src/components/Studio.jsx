@@ -99,6 +99,7 @@ function Studio() {
                     prompt: activePlan.originalPrompt,
                     userResponse: inputPrompt,
                     previousPlan: activePlan.content,
+                    conversationId: currentChatId,
                     model,
                     ratio,
                     durationSeconds: parseInt(duration, 10),
@@ -176,6 +177,7 @@ function Studio() {
         try {
             const result = await generateVideo({
                 prompt: inputPrompt,
+                conversationId: currentChatId,
                 model,
                 ratio,
                 durationSeconds: parseInt(duration, 10),

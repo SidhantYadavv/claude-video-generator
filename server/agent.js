@@ -76,6 +76,7 @@ export const generateVideoFlow = ai.defineFlow(
             previousPlan: z.string().optional(),
 
             // Context/Config
+            memoryContext: z.string().optional(),
             model: z.string().optional(),
             ratio: z.string().optional(),
             durationSeconds: z.number().optional(),
@@ -108,6 +109,7 @@ export const generateVideoFlow = ai.defineFlow(
             prompt,
             userResponse,
             previousPlan,
+            memoryContext = '',
             model,
             ratio = '16:9',
             durationSeconds = 4,
@@ -164,6 +166,8 @@ export const generateVideoFlow = ai.defineFlow(
                 prompt: `Analyze the following video request and classify the intent as either "business" (ads, marketing, commercial) or "creative" (art, story, personal).
         
         Request: "${prompt}"
+        Prior Conversation Context:
+        ${memoryContext || 'None'}
         
         Output only the word "business" or "creative".`,
             });
@@ -175,6 +179,8 @@ export const generateVideoFlow = ai.defineFlow(
             if (intent === 'business') {
                 const researchResponse = await safeGenerate({
                     prompt: `You are a marketing strategist. The user wants a video for: "${prompt}".
+          Prior Conversation Context:
+          ${memoryContext || 'None'}
           Search your knowledge base for successful competitor video ads or industry standards for this specific niche.
           Summarize 3 key visual elements or themes that successful ads in this space use.
           Output a concise bullet list.`,
@@ -183,6 +189,8 @@ export const generateVideoFlow = ai.defineFlow(
             } else {
                 const creativeResponse = await safeGenerate({
                     prompt: `You are a film director. The user wants a creative video for: "${prompt}".
+          Prior Conversation Context:
+          ${memoryContext || 'None'}
           Suggest 3 distinct artistic styles or visual approaches (e.g., Cinematic, Claymation, Anime) that would suit this concept.
           Output a concise bullet list.`,
                 });
@@ -193,6 +201,8 @@ export const generateVideoFlow = ai.defineFlow(
             // Step 3: Plan & Clarification Question
             const planResponse = await safeGenerate({
                 prompt: `You are a Creative Director. You are helping a user create a video for: "${prompt}".
+        Prior Conversation Context:
+        ${memoryContext || 'None'}
         
         Using these insights:
         ${researchInsights}
@@ -228,6 +238,7 @@ export const generateVideoFlow = ai.defineFlow(
       Original Request: "${prompt}"
       User's Refinement/Answer: "${userResponse}"
       Context/Plan: "${previousPlan || ''}"
+      Prior Conversation Context: "${memoryContext || 'None'}"
       
       Write a highly detailed, cinematic prompt for Veo 3.1. 
       Include details about lighting, camera movement (pan, tilt, zoom), style, texture, and mood.

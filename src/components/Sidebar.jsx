@@ -51,11 +51,10 @@ const Sidebar = ({ onGenerate, isGenerating }) => {
                     <label className="text-xs text-gray-400 block mb-1">Model</label>
                     <select
                         value={model}
-                        onChange={(e) => setModel(e.target.value)}
+                        onChange={() => setModel('Veo 3.1')}
                         className="w-full bg-brand-dark border border-brand-accent rounded-lg p-2 text-sm text-white focus:outline-none"
                     >
                         <option>Veo 3.1</option>
-                        <option>Sora v2</option>
                     </select>
                 </div>
 
@@ -84,7 +83,7 @@ const Sidebar = ({ onGenerate, isGenerating }) => {
                     <div className="flex items-center space-x-2">
                         <input
                             type="range"
-                            min="4" max="16" step="4"
+                            min="4" max="8" step="4"
                             className="w-full accent-brand-accent h-1 bg-gray-700 rounded-lg appearance-none cursor-pointer"
                         />
                         <span className="text-xs text-white">{duration}</span>

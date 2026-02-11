@@ -1,3 +1,17 @@
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const getAuthTokenWithRetry = async (getToken, { attempts = 5, delayMs = 250 } = {}) => {
+    if (!getToken) return null;
+    for (let i = 0; i < attempts; i += 1) {
+        const token = await getToken();
+        if (token) return token;
+        if (i < attempts - 1) {
+            await sleep(delayMs);
+        }
+    }
+    return null;
+};
+
 export const generateVideo = async ({
     prompt,
     userResponse, // New param
@@ -14,7 +28,10 @@ export const generateVideo = async ({
     getToken,
 }) => {
     const apiBase = import.meta.env.VITE_API_BASE_URL || '';
-    const token = getToken ? await getToken() : null;
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
 
     try {
         const response = await fetch(`${apiBase}/api/generate`, {
@@ -69,7 +86,10 @@ export const generateVideo = async ({
 
 export const fetchHistory = async ({ getToken }) => {
     const apiBase = import.meta.env.VITE_API_BASE_URL || '';
-    const token = getToken ? await getToken() : null;
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
 
     const response = await fetch(`${apiBase}/api/history`, {
         method: 'GET',
@@ -88,7 +108,10 @@ export const fetchHistory = async ({ getToken }) => {
 
 export const bootstrapUser = async ({ getToken }) => {
     const apiBase = import.meta.env.VITE_API_BASE_URL || '';
-    const token = getToken ? await getToken() : null;
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
 
     const response = await fetch(`${apiBase}/api/bootstrap`, {
         method: 'POST',

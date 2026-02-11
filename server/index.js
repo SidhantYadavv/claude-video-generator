@@ -37,6 +37,15 @@ app.get('/health', (_req, res) => {
 });
 
 const storage = new Storage();
+const defaultBlockedCountryCodes = ['RU', 'BY', 'KP', 'IR', 'SY', 'CU', 'SD'];
+const configuredBlockedCountries = String(process.env.BLOCKED_COUNTRY_CODES || '')
+  .split(',')
+  .map((c) => c.trim().toUpperCase())
+  .filter(Boolean);
+const blockedCountryCodes = new Set(
+  configuredBlockedCountries.length > 0 ? configuredBlockedCountries : defaultBlockedCountryCodes
+);
+const geoBlockEnabled = String(process.env.GEO_BLOCK_ENABLED || 'true') !== 'false';
 
 const formatTimestamp = (value) =>
   new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -59,7 +68,51 @@ const syncAuthenticatedUser = async (userId) => {
   await upsertUser({ clerkUserId: userId, email: primaryEmail, fullName });
 };
 
-app.get('/api/video-file', requireAuth(), async (req, res) => {
+const requireApiAuth = (req, res, next) => {
+  const { userId } = getAuth(req);
+  if (!userId) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  next();
+};
+
+const resolveCountryCode = (req) => {
+  const headerCandidates = [
+    req.get('x-country-code'),
+    req.get('x-appengine-country'),
+    req.get('cf-ipcountry'),
+    req.get('x-vercel-ip-country'),
+  ];
+  for (const value of headerCandidates) {
+    if (!value) continue;
+    const code = String(value).trim().toUpperCase();
+    if (code.length === 2) return code;
+  }
+  return null;
+};
+
+const enforceGeoBlockOnGenerate = (req, res, next) => {
+  if (!geoBlockEnabled) {
+    next();
+    return;
+  }
+
+  const countryCode = resolveCountryCode(req);
+  if (!countryCode) {
+    next();
+    return;
+  }
+
+  if (blockedCountryCodes.has(countryCode)) {
+    res.status(403).send(`Access from ${countryCode} is not allowed for video generation.`);
+    return;
+  }
+
+  next();
+};
+
+app.get('/api/video-file', requireApiAuth, async (req, res) => {
   try {
     const gcsUri = String(req.query.gcsUri || '');
     const parsed = parseGcsUri(gcsUri);
@@ -79,7 +132,7 @@ app.get('/api/video-file', requireAuth(), async (req, res) => {
   }
 });
 
-app.get('/api/history', requireAuth(), async (req, res) => {
+app.get('/api/history', requireApiAuth, async (req, res) => {
   try {
     const { userId } = getAuth(req);
     if (!userId) {
@@ -200,7 +253,7 @@ app.get('/api/history', requireAuth(), async (req, res) => {
   }
 });
 
-app.post('/api/bootstrap', requireAuth(), async (req, res) => {
+app.post('/api/bootstrap', requireApiAuth, async (req, res) => {
   try {
     const { userId } = getAuth(req);
     if (!userId) {
@@ -215,7 +268,7 @@ app.post('/api/bootstrap', requireAuth(), async (req, res) => {
   }
 });
 
-app.post('/api/generate', requireAuth(), async (req, res) => {
+app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req, res) => {
   const {
     prompt,
     userResponse,

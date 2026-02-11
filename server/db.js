@@ -17,11 +17,13 @@ try {
   
   const config = {
     user: decodeURIComponent(dbUrl.username),
-    host: dbUrl.hostname,
+    host: dbUrl.searchParams.get('host') || dbUrl.hostname,
     database: dbUrl.pathname.split('/')[1],
-    port: dbUrl.port,
     ssl: shouldUseSsl ? { rejectUnauthorized: false } : false,
   };
+  if (dbUrl.port) {
+    config.port = Number(dbUrl.port);
+  }
 
   // If using IAM Auth, we override the password with a dynamic token fetcher
   if (useIamAuth) {
@@ -84,11 +86,15 @@ export async function ensureSchema() {
         clerk_user_id TEXT UNIQUE NOT NULL,
         email TEXT,
         full_name TEXT,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
       ALTER TABLE users
       ADD COLUMN IF NOT EXISTS full_name TEXT;
+
+      ALTER TABLE users
+      ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
       CREATE TABLE IF NOT EXISTS generate_requests (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -193,6 +199,47 @@ export async function ensureSchema() {
       CREATE INDEX IF NOT EXISTS idx_subscription_usage_user_id ON subscription_usage(user_id);
       CREATE INDEX IF NOT EXISTS idx_subscription_usage_period ON subscription_usage(period_start, period_end);
     `);
+
+    await pool.query(
+      `
+      UPDATE users
+      SET email = NULL
+      WHERE email IS NOT NULL
+        AND btrim(email) = ''
+    `
+    );
+
+    await pool.query(
+      `
+      DELETE FROM users
+      WHERE clerk_user_id LIKE 'user_REPLACE_WITH_NEW_CLERK_ID%'
+    `
+    );
+
+    await pool.query(
+      `
+      DELETE FROM users u
+      USING (
+        SELECT id,
+          ROW_NUMBER() OVER (
+            PARTITION BY lower(email)
+            ORDER BY created_at DESC, id DESC
+          ) AS rn
+        FROM users
+        WHERE email IS NOT NULL
+      ) ranked
+      WHERE u.id = ranked.id
+        AND ranked.rn > 1
+    `
+    );
+
+    await pool.query(
+      `
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique_ci
+      ON users (lower(email))
+      WHERE email IS NOT NULL
+    `
+    );
 
     // One-time cleanup: merge duplicate usage rows per subscription into one row.
     await pool.query(
@@ -401,17 +448,64 @@ async function ensureFreeTrialSubscription(clerkUserId) {
 }
 
 export async function upsertUser({ clerkUserId, email, fullName }) {
-  await safeQuery(
+  const normalizedEmail = typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : null;
+
+  const updatedByClerkId = await safeQuery(
     `
-    INSERT INTO users (clerk_user_id, email, full_name)
-    VALUES ($1, $2, $3)
-    ON CONFLICT (clerk_user_id)
-    DO UPDATE SET
-      email = EXCLUDED.email,
-      full_name = COALESCE(EXCLUDED.full_name, users.full_name)
+    UPDATE users
+    SET
+      email = COALESCE($2, users.email),
+      full_name = COALESCE($3, users.full_name),
+      updated_at = NOW()
+    WHERE clerk_user_id = $1
+    RETURNING id
   `,
-    [clerkUserId, email || null, fullName || null]
+    [clerkUserId, normalizedEmail, fullName || null]
   );
+
+  if (!(updatedByClerkId?.rowCount > 0) && normalizedEmail) {
+    const updatedByEmail = await safeQuery(
+      `
+      UPDATE users
+      SET
+        clerk_user_id = $1,
+        email = $2,
+        full_name = COALESCE($3, users.full_name),
+        updated_at = NOW()
+      WHERE lower(email) = lower($2)
+      RETURNING id
+    `,
+      [clerkUserId, normalizedEmail, fullName || null]
+    );
+
+    if (!(updatedByEmail?.rowCount > 0)) {
+      await safeQuery(
+        `
+        INSERT INTO users (clerk_user_id, email, full_name)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (clerk_user_id)
+        DO UPDATE SET
+          email = COALESCE(EXCLUDED.email, users.email),
+          full_name = COALESCE(EXCLUDED.full_name, users.full_name),
+          updated_at = NOW()
+      `,
+        [clerkUserId, normalizedEmail, fullName || null]
+      );
+    }
+  } else if (!(updatedByClerkId?.rowCount > 0)) {
+    await safeQuery(
+      `
+      INSERT INTO users (clerk_user_id, email, full_name)
+      VALUES ($1, $2, $3)
+      ON CONFLICT (clerk_user_id)
+      DO UPDATE SET
+        email = COALESCE(EXCLUDED.email, users.email),
+        full_name = COALESCE(EXCLUDED.full_name, users.full_name),
+        updated_at = NOW()
+    `,
+      [clerkUserId, normalizedEmail, fullName || null]
+    );
+  }
 
   await ensureFreeTrialSubscription(clerkUserId);
 }

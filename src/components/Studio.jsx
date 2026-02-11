@@ -4,7 +4,7 @@ import BottomBar from './BottomBar';
 import SidebarLeft from './SidebarLeft';
 import ModeSwitcher from './ModeSwitcher';
 import CanvasLayout from './CanvasMode/CanvasLayout';
-import { generateVideo, fetchHistory } from '../services/api';
+import { generateVideo, fetchHistory, bootstrapUser } from '../services/api';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth, useClerk, UserButton } from '@clerk/clerk-react';
 
@@ -166,13 +166,20 @@ function Studio() {
 
             } catch (error) {
                 console.error("Failed to generate video (Phase 2):", error);
+                const errorMessage = error?.message || "Failed to generate video. Please try again.";
                 setChats(prev => prev.map(chat => {
                     if (chat.id === currentChatId) {
                         return {
                             ...chat,
                             messages: chat.messages.map(msg =>
                                 msg.id === loadingMsgId
-                                    ? { ...msg, isGenerating: false, error: "Failed to generate video. Please try again." }
+                                    ? {
+                                        ...msg,
+                                        isGenerating: false,
+                                        error: errorMessage,
+                                        type: 'agent_plan',
+                                        text: `**Error**: ${errorMessage}`
+                                    }
                                     : msg
                             )
                         };
@@ -306,6 +313,7 @@ function Studio() {
             if (!isSignedIn || hasLoadedHistoryRef.current) return;
             hasLoadedHistoryRef.current = true;
             try {
+                await bootstrapUser({ getToken });
                 const data = await fetchHistory({ getToken });
                 if (Array.isArray(data?.chats) && data.chats.length > 0) {
                     setChats(data.chats);

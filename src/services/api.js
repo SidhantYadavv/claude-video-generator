@@ -85,3 +85,22 @@ export const fetchHistory = async ({ getToken }) => {
 
     return response.json();
 };
+
+export const bootstrapUser = async ({ getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = getToken ? await getToken() : null;
+
+    const response = await fetch(`${apiBase}/api/bootstrap`, {
+        method: 'POST',
+        headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+    });
+
+    if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(errorText || 'Failed to bootstrap user');
+    }
+
+    return response.json();
+};

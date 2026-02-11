@@ -47,6 +47,17 @@ const parseGcsUri = (videoUri) => {
   return { bucketName: match[1], objectPath: match[2] };
 };
 
+const syncAuthenticatedUser = async (userId) => {
+  if (!userId) return;
+  const user = await clerkClient.users.getUser(userId);
+  const primaryEmail = user?.emailAddresses?.[0]?.emailAddress || null;
+  const fullName =
+    [user?.firstName, user?.lastName].filter(Boolean).join(' ').trim() ||
+    user?.username ||
+    null;
+  await upsertUser({ clerkUserId: userId, email: primaryEmail, fullName });
+};
+
 app.get('/api/video-file', requireAuth(), async (req, res) => {
   try {
     const gcsUri = String(req.query.gcsUri || '');
@@ -74,6 +85,7 @@ app.get('/api/history', requireAuth(), async (req, res) => {
       res.status(401).send('Unauthorized');
       return;
     }
+    await syncAuthenticatedUser(userId);
 
     const [memoryEntries, videoRequests] = await Promise.all([
       getAllAgentMemory({ clerkUserId: userId, limit: 1200 }),
@@ -185,6 +197,21 @@ app.get('/api/history', requireAuth(), async (req, res) => {
   }
 });
 
+app.post('/api/bootstrap', requireAuth(), async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+    await syncAuthenticatedUser(userId);
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Bootstrap Error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to bootstrap user');
+  }
+});
+
 app.post('/api/generate', requireAuth(), async (req, res) => {
   const {
     prompt,
@@ -223,14 +250,7 @@ app.post('/api/generate', requireAuth(), async (req, res) => {
 
   try {
     if (userId) {
-      // ... (user upsert logic same) ...
-      const user = await clerkClient.users.getUser(userId);
-      const primaryEmail = user?.emailAddresses?.[0]?.emailAddress;
-      const fullName =
-        [user?.firstName, user?.lastName].filter(Boolean).join(' ').trim() ||
-        user?.username ||
-        null;
-      await upsertUser({ clerkUserId: userId, email: primaryEmail, fullName });
+      await syncAuthenticatedUser(userId);
     }
 
     const shouldEnforceUsageLimit =

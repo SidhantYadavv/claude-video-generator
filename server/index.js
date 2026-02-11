@@ -21,6 +21,7 @@ import {
 const app = express();
 const port = process.env.PORT || 8787;
 const clientOrigin = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+app.set('trust proxy', true);
 
 app.use(
   cors({
@@ -103,7 +104,9 @@ app.get('/api/history', requireAuth(), async (req, res) => {
       });
     }
 
-    const apiBaseUrl = `${req.protocol}://${req.get('host')}`;
+    const forwardedProto = String(req.get('x-forwarded-proto') || '').split(',')[0].trim();
+    const resolvedProto = forwardedProto || req.protocol || 'https';
+    const apiBaseUrl = `${resolvedProto}://${req.get('host')}`;
     for (const video of videoRequests) {
       const parsed = parseGcsUri(video.video_uri);
       const resolvedVideoUrl = parsed

@@ -39,6 +39,7 @@ function Studio() {
 
     // State for Active Agent Plan
     const [activePlan, setActivePlan] = useState(null); // { originalPrompt, content }
+    const historyVideoBlobUrlsRef = useRef([]);
 
     // Derived State
     const currentChat = chats.find(c => c.id === currentChatId) || chats[0];
@@ -307,6 +308,49 @@ function Studio() {
         onGenerate(chipValue);
     };
 
+    const hydrateHistoryVideoUrls = async (incomingChats) => {
+        const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+        const token = getToken ? await getToken() : null;
+        if (!token) return incomingChats;
+
+        const resolveVideoUrl = async (url) => {
+            if (!url || typeof url !== 'string') return url;
+            const isProtectedVideoProxy = url.includes('/api/video-file?gcsUri=');
+            if (!isProtectedVideoProxy) return url;
+            try {
+                const absoluteUrl = url.startsWith('http') ? url : `${apiBase}${url}`;
+                const response = await fetch(absoluteUrl, {
+                    method: 'GET',
+                    headers: {
+                        Authorization: `Bearer ${token}`,
+                    },
+                });
+                if (!response.ok) return url;
+                const blob = await response.blob();
+                const objectUrl = URL.createObjectURL(blob);
+                historyVideoBlobUrlsRef.current.push(objectUrl);
+                return objectUrl;
+            } catch {
+                return url;
+            }
+        };
+
+        const hydratedChats = [];
+        for (const chat of incomingChats) {
+            const hydratedMessages = [];
+            for (const msg of chat.messages || []) {
+                if (msg?.videoUrl) {
+                    const playableVideoUrl = await resolveVideoUrl(msg.videoUrl);
+                    hydratedMessages.push({ ...msg, videoUrl: playableVideoUrl });
+                } else {
+                    hydratedMessages.push(msg);
+                }
+            }
+            hydratedChats.push({ ...chat, messages: hydratedMessages });
+        }
+        return hydratedChats;
+    };
+
     // Effect to handle prompt from Location State or Query Params
     useEffect(() => {
         const loadHistory = async () => {
@@ -316,8 +360,9 @@ function Studio() {
                 await bootstrapUser({ getToken });
                 const data = await fetchHistory({ getToken });
                 if (Array.isArray(data?.chats) && data.chats.length > 0) {
-                    setChats(data.chats);
-                    setCurrentChatId(data.chats[0].id);
+                    const hydratedChats = await hydrateHistoryVideoUrls(data.chats);
+                    setChats(hydratedChats);
+                    setCurrentChatId(hydratedChats[0].id);
                 }
             } catch (error) {
                 console.warn('Failed to load history:', error);
@@ -325,6 +370,15 @@ function Studio() {
         };
         loadHistory();
     }, [isSignedIn, getToken]);
+
+    useEffect(() => {
+        return () => {
+            for (const url of historyVideoBlobUrlsRef.current) {
+                URL.revokeObjectURL(url);
+            }
+            historyVideoBlobUrlsRef.current = [];
+        };
+    }, []);
 
     // Effect to handle prompt from Location State or Query Params
     useEffect(() => {

@@ -1,0 +1,14 @@
+node_modules
+npm-debug.log*
+.git
+.gitignore
+.DS_Store
+dist
+coverage
+*.local
+.env
+.env.*
+cloud_sql_proxy
+clerk-nextjs/node_modules
+clerk-nextjs/.next
+clerk-nextjs/out

@@ -46,6 +46,7 @@ app.get('/health', (_req, res) => {
   res.json({ ok: true });
 });
 
+
 const storage = new Storage({
   projectId: process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT,
 });

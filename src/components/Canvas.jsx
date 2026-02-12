@@ -300,6 +300,31 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                 autoPlay={index === messages.length - 1} // Only autoplay if it's the last message
                                                 className="w-full h-full object-contain relative z-10 bg-black"
                                             />
+                                            {/* Download Button */}
+                                            <button
+                                                onClick={async () => {
+                                                    try {
+                                                        const response = await fetch(msg.videoUrl);
+                                                        const blob = await response.blob();
+                                                        const url = window.URL.createObjectURL(blob);
+                                                        const a = document.createElement('a');
+                                                        a.href = url;
+                                                        a.download = `video-${msg.id}.mp4`;
+                                                        document.body.appendChild(a);
+                                                        a.click();
+                                                        document.body.removeChild(a);
+                                                        window.URL.revokeObjectURL(url);
+                                                    } catch (error) {
+                                                        console.error('Download failed:', error);
+                                                    }
+                                                }}
+                                                className="absolute top-4 right-4 z-30 bg-black/80 hover:bg-indigo-600 text-white p-2.5 rounded-lg backdrop-blur-md border border-white/10 hover:border-indigo-400 transition-all duration-300 opacity-0 group-hover/video:opacity-100 shadow-lg hover:shadow-indigo-500/50"
+                                                title="Download video"
+                                            >
+                                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
+                                                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" />
+                                                </svg>
+                                            </button>
                                             {msg.generatedText && (
                                                 <div className="absolute bottom-4 left-4 right-4 p-3 z-20 pointer-events-none bg-black/40 backdrop-blur-md rounded-lg opacity-0 group-hover/video:opacity-100 transition-opacity duration-500 border border-white/5">
                                                     <p className="text-white text-xs font-medium leading-snug">

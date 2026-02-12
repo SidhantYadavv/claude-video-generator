@@ -300,13 +300,6 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                 autoPlay={index === messages.length - 1} // Only autoplay if it's the last message
                                                 className="w-full h-full object-contain relative z-10 bg-black"
                                             />
-                                            {msg.generatedText && (
-                                                <div className="absolute bottom-4 left-4 right-4 p-3 z-20 pointer-events-none bg-black/40 backdrop-blur-md rounded-lg opacity-0 group-hover/video:opacity-100 transition-opacity duration-500 border border-white/5">
-                                                    <p className="text-white text-xs font-medium leading-snug">
-                                                        {msg.generatedText.description}
-                                                    </p>
-                                                </div>
-                                            )}
                                         </div>
                                     ) : msg.error ? (
                                         <div className="absolute inset-0 flex flex-col items-center justify-center bg-red-950/20 text-center p-6">

@@ -4,8 +4,6 @@ import { GoogleAuth } from 'google-auth-library';
 import fetch from 'node-fetch';
 
 // Configure Genkit with Vertex AI plugin
-// We use gemini-1.5-flash for reasoning steps if 2.0 isn't stable or exported yet.
-// If gemini20FlashExp isn't exported, we'll try string ID.
 const configuredProjectId = process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT;
 const configuredLocation = process.env.GCP_LOCATION || 'us-central1';
 
@@ -105,8 +103,13 @@ const findPredictionPayload = (value) => {
     return null;
 };
 
-const normalizeModelCandidates = (envModel) => {
+const normalizeModelCandidates = (envModel, preferredModel = null) => {
     const candidates = [];
+    if (preferredModel) {
+        candidates.push(preferredModel);
+        const mappedPreferred = DEPRECATED_MODEL_MAP[preferredModel];
+        if (mappedPreferred && mappedPreferred !== preferredModel) candidates.push(mappedPreferred);
+    }
     const mappedEnvModel = envModel ? (DEPRECATED_MODEL_MAP[envModel] || envModel) : null;
 
     if (envModel) candidates.push(envModel);
@@ -114,6 +117,10 @@ const normalizeModelCandidates = (envModel) => {
 
     // Fallbacks ordered by likelihood of availability.
     candidates.push(
+        'vertexai/gemini-3-flash-preview',
+        'vertexai/gemini-3-pro-preview',
+        'gemini-3-flash-preview',
+        'gemini-3-pro-preview',
         'vertexai/gemini-2.0-flash',
         'vertexai/gemini-1.5-flash',
         'gemini-2.0-flash',
@@ -140,6 +147,7 @@ export const generateVideoFlow = ai.defineFlow(
             // Context/Config
             memoryContext: z.string().optional(),
             skillContext: z.string().optional(),
+            referenceImageUri: z.string().optional(),
             model: z.string().optional(),
             ratio: z.string().optional(),
             durationSeconds: z.number().optional(),
@@ -164,6 +172,11 @@ export const generateVideoFlow = ai.defineFlow(
                 description: z.string().optional(),
                 tags: z.array(z.string()).optional(),
                 enhanced_prompt: z.string().optional(),
+                thinking_line: z.string().optional(),
+                plan: z.string().optional(),
+                question: z.string().optional(),
+                chips: z.array(z.string()).optional(),
+                research_note: z.string().optional(),
             }).optional(),
         }),
     },
@@ -176,6 +189,7 @@ export const generateVideoFlow = ai.defineFlow(
             refinedPrompt,
             memoryContext = '',
             skillContext = '',
+            referenceImageUri = '',
             model,
             ratio = '16:9',
             durationSeconds = 4,
@@ -188,12 +202,16 @@ export const generateVideoFlow = ai.defineFlow(
         } = input;
 
         // Helper function for Safe Generation with Fallback
-        const safeGenerate = async ({ prompt, context = '' }) => {
+        const safeGenerate = async ({ prompt, context = '', preferredModel = null }) => {
             const envModel = process.env.VERTEX_GEMINI_MODEL_ID;
+            const intentModel = process.env.VERTEX_GEMINI_INTENT_MODEL_ID || 'vertexai/gemini-3-flash-preview';
+            const analysisModel = process.env.VERTEX_GEMINI_ANALYSIS_MODEL_ID || 'vertexai/gemini-3-pro-preview';
             console.log(`[DEBUG] safeGenerate called.`);
             console.log(`[DEBUG] process.env.VERTEX_GEMINI_MODEL_ID: "${envModel}"`);
-
-            const candidateModels = normalizeModelCandidates(envModel);
+            const candidateModels = normalizeModelCandidates(
+                envModel,
+                preferredModel === 'intent' ? intentModel : preferredModel === 'analysis' ? analysisModel : preferredModel
+            );
             let lastError = null;
 
             for (const requestedModel of candidateModels) {
@@ -218,7 +236,7 @@ export const generateVideoFlow = ai.defineFlow(
 
             throw new Error(
                 `No valid Gemini model found. Tried: ${candidateModels.join(', ')}. ` +
-                `Set VERTEX_GEMINI_MODEL_ID to a currently available model, e.g. "vertexai/gemini-2.0-flash". ` +
+                `Set VERTEX_GEMINI_MODEL_ID to a currently available model, e.g. "vertexai/gemini-3-flash-preview". ` +
                 `Last error: ${lastError instanceof Error ? lastError.message : String(lastError)}`
             );
         };
@@ -238,15 +256,15 @@ export const generateVideoFlow = ai.defineFlow(
         ${skillContext || 'None'}
         
         Output only the word "business" or "creative".`,
+                preferredModel: 'intent',
             });
             const intent = intentResponse.text.trim().toLowerCase().includes('business') ? 'business' : 'creative';
             console.log(`[Agent] Intent classified as: ${intent}`);
 
             // Step 1.5: Decide whether to run grounded web research
             let groundingContext = '';
-            if (intent === 'business') {
                 const groundingDecision = await safeGenerate({
-                    prompt: `You are determining if web grounding is needed before proposing a video ad plan.
+                    prompt: `You are determining if web grounding is needed before proposing a video plan.
 
 User request: "${prompt}"
 Prior Conversation Context:
@@ -261,29 +279,30 @@ Return strict JSON only:
 }
 
 Rules:
-- Use grounding when the request references a specific business/brand or niche where factual positioning matters.
-- Skip grounding when the request is generic and no specific brand or market is named.
+- Use grounding when the request references a specific brand, place, niche, or unfamiliar topic.
+- If uncertain, choose grounding.
+- Skip only when the request is generic and familiar.
 `,
+                    preferredModel: 'analysis',
                 });
 
-                let needGrounding = false;
-                let searchQuery = '';
-                try {
-                    const parsed = JSON.parse((groundingDecision.text.match(/\{[\s\S]*\}/) || [null])[0] || '{}');
-                    needGrounding = Boolean(parsed.need_grounding);
-                    searchQuery = String(parsed.search_query || '').trim();
-                } catch {
-                    // fall through; keep defaults
-                }
+            let needGrounding = false;
+            let searchQuery = '';
+            try {
+                const parsed = JSON.parse((groundingDecision.text.match(/\{[\s\S]*\}/) || [null])[0] || '{}');
+                needGrounding = Boolean(parsed.need_grounding);
+                searchQuery = String(parsed.search_query || '').trim();
+            } catch {
+                // fall through; keep defaults
+            }
 
-                if (needGrounding && searchQuery) {
-                    const groundedResults = await groundedSearch(searchQuery, 4);
-                    if (groundedResults.length > 0) {
-                        groundingContext = groundedResults
-                            .map((r, i) => `${i + 1}. ${r.title}\nURL: ${r.url}\nSnippet: ${r.snippet || 'N/A'}`)
-                            .join('\n\n');
-                        console.log(`[Agent] Grounded research collected (${groundedResults.length} sources).`);
-                    }
+            if (needGrounding && searchQuery) {
+                const groundedResults = await groundedSearch(searchQuery, 4);
+                if (groundedResults.length > 0) {
+                    groundingContext = groundedResults
+                        .map((r, i) => `${i + 1}. ${r.title}\nURL: ${r.url}\nSnippet: ${r.snippet || 'N/A'}`)
+                        .join('\n\n');
+                    console.log(`[Agent] Grounded research collected (${groundedResults.length} sources).`);
                 }
             }
 
@@ -301,6 +320,7 @@ Rules:
           Search your knowledge base for successful competitor video ads or industry standards for this specific niche.
           Summarize 3 key visual elements or themes that successful ads in this space use.
           Output a concise bullet list.`,
+                    preferredModel: 'analysis',
                 });
                 researchInsights = researchResponse.text;
             } else {
@@ -312,6 +332,7 @@ Rules:
           ${skillContext || 'None'}
           Suggest 3 distinct artistic styles or visual approaches (e.g., Cinematic, Claymation, Anime) that would suit this concept.
           Output a concise bullet list.`,
+                    preferredModel: 'analysis',
                 });
                 researchInsights = creativeResponse.text;
             }
@@ -330,29 +351,53 @@ Rules:
         Using these insights:
         ${researchInsights}
         
-        1. Create a brief "Video Production Plan" (2-3 sentences), in plain reader-friendly language.
-        2. Ask one key direction question with explicit choices:
-           A) [option]
-           B) [option]
-        3. Add 3-6 short clarification bullets only if information is missing (target audience, offer, goal, CTA, tone, proof points, duration).
-        4. If grounded sources were provided, mention that research briefly in one sentence.
-            
-        Output in this format:
-        **Plan**: [Your Plan]
-        **Question**: [A/B question]
-        **Clarifications**:
-        - [...]
-        - [...]
+        Return strict JSON only:
+        {
+          "thinking_line": "short status line under 12 words",
+          "plan": "2 short sentences, readable",
+          "question": "single short question",
+          "chips": ["short option A", "short option B", "Just generate"],
+          "research_note": "one short sentence if grounded sources used, otherwise empty string"
+        }
+
+        Constraints:
+        - Keep chips under 6 words each.
+        - Keep question concise and readable.
         `,
+                preferredModel: 'analysis',
             });
 
-            console.log(`[Agent] Plan generated: ${planResponse.text.substring(0, 50)}...`);
+            let parsedPlan = {};
+            try {
+                parsedPlan = JSON.parse((planResponse.text.match(/\{[\s\S]*\}/) || [null])[0] || '{}');
+            } catch {
+                parsedPlan = {};
+            }
+            const thinkingLine = String(parsedPlan.thinking_line || 'Built a creative direction.').slice(0, 120);
+            const concisePlan = String(parsedPlan.plan || '').trim() || 'I can shape this into a strong video direction.';
+            const conciseQuestion = String(parsedPlan.question || '').trim() || 'Which direction should we take?';
+            const rawChips = Array.isArray(parsedPlan.chips) ? parsedPlan.chips : [];
+            const compactChip = (value) => String(value || '').trim().split(/\s+/).slice(0, 6).join(' ');
+            const chips = [...new Set(rawChips.map((c) => compactChip(c)).filter(Boolean).slice(0, 2).concat('Just generate'))];
+            const researchNote = String(parsedPlan.research_note || '').trim();
+            const composedPlanText = [
+                `**Plan**: ${concisePlan}`,
+                `**Question**: ${conciseQuestion}`,
+                researchNote ? `**Research**: ${researchNote}` : '',
+            ].filter(Boolean).join('\n\n');
+
+            console.log(`[Agent] Plan generated: ${composedPlanText.substring(0, 50)}...`);
 
             return {
                 type: 'plan',
-                content: planResponse.text,
+                content: composedPlanText,
                 metadata: {
-                    enhanced_prompt: researchInsights // Store insights temporarily
+                    enhanced_prompt: researchInsights,
+                    thinking_line: thinkingLine,
+                    plan: concisePlan,
+                    question: conciseQuestion,
+                    chips,
+                    research_note: researchNote,
                 }
             };
         }
@@ -361,6 +406,26 @@ Rules:
         // We have the prompt, the previous plan (optional but good context), and the user's answer.
 
         // Step 4: Prompt Engineering (Merge all context)
+        let smartCameraPlan = '';
+        const cameraPlanResponse = await safeGenerate({
+            prompt: `You are a cinematographer planning a short AI video.
+
+Original request: "${prompt}"
+User refinement: "${userResponse || 'None'}"
+Prior context: "${previousPlan || ''}"
+Skill guidance: "${skillContext || 'None'}"
+
+Return 4 concise beats:
+1) Opening shot and framing
+2) Mid-sequence movement and transition
+3) Hero shot details
+4) Ending shot and motion cue
+
+Output plain text only.`,
+            preferredModel: 'analysis',
+        });
+        smartCameraPlan = cameraPlanResponse.text.trim();
+
         let finalPrompt = refinedPrompt;
         if (!finalPrompt) {
             const promptGenResponse = await safeGenerate({
@@ -372,11 +437,20 @@ Rules:
       Prior Conversation Context: "${memoryContext || 'None'}"
       Skill Guidance:
       ${skillContext || 'None'}
+      Smart Camera Planner:
+      ${smartCameraPlan || 'Use a clean cinematic progression'}
+      Reference Image:
+      ${referenceImageUri ? 'A first-frame reference image will be provided separately by the API.' : 'None.'}
       
       Write a highly detailed, cinematic prompt for Veo 3.1. 
+      The generated prompt must follow the user's actual request and constraints closely.
+      Do not add unrelated creative themes that the user didn't ask for.
+      Do not include URLs, gs:// paths, or internal storage identifiers in the prompt text.
+      Do not mention implementation details such as API fields or gcsUri.
       Include details about lighting, camera movement (pan, tilt, zoom), style, texture, and mood.
       Keep it under 200 words. 
       Output ONLY the prompt text.`,
+                preferredModel: 'analysis',
             });
             finalPrompt = promptGenResponse.text;
         }
@@ -429,6 +503,12 @@ Rules:
                 durationSeconds: durationSeconds,
             },
         };
+
+        if (referenceImageUri) {
+            requestBody.instances[0].image = {
+                gcsUri: referenceImageUri,
+            };
+        }
 
         if (outputStorageUri) {
             requestBody.parameters.storageUri = outputStorageUri;

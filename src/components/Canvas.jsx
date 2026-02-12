@@ -14,13 +14,6 @@ const parsePlanAndQuestion = (text = '') => {
     };
 };
 
-const extractABChoices = (question = '') => {
-    const normalized = question.replace(/\n/g, ' ').trim();
-    const abMatch = normalized.match(/A\)\s*([\s\S]*?)\s*(?:,?\s*or\s*)?B\)\s*([\s\S]*?)(?:\?|$)/i);
-    if (!abMatch) return [];
-    return [`A) ${abMatch[1].trim()}`, `B) ${abMatch[2].trim()}`];
-};
-
 const parsePromptBlocks = (text = '') => {
     return text
         .split(/\n{2,}/)
@@ -38,7 +31,7 @@ const parsePromptBlocks = (text = '') => {
         });
 };
 
-const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = false }) => {
+const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = false, onRateVideo }) => {
     const scrollRef = useRef(null);
 
     // Auto-scroll to bottom of messages
@@ -83,15 +76,13 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
     return (
         <div
             ref={scrollRef}
-            className="h-full w-full bg-brand-dark overflow-y-auto overflow-x-hidden pt-24 pb-40 px-4 md:px-20 lg:px-40 scroll-smooth"
+            className="h-full w-full bg-brand-dark overflow-y-auto overflow-x-hidden pt-24 pb-64 px-4 md:px-20 lg:px-40 scroll-smooth"
         >
             <div className="max-w-4xl mx-auto space-y-12 pb-20">
                 {messages.map((msg, index) => {
                     // 1. AGENT PLAN (Text)
                     if (msg.type === 'agent_plan') {
                         const parsed = parsePlanAndQuestion(msg.text);
-                        const abChoices = extractABChoices(parsed.question);
-                        const chips = [...abChoices.slice(0, 2), 'Just generate'];
                         return (
                             <div key={msg.id} className="group animate-in fade-in slide-in-from-bottom-8 duration-700 ease-out flex w-full justify-start">
                                 <div className="max-w-2xl bg-gray-900/80 border border-gray-700/50 backdrop-blur-md rounded-2xl p-6 shadow-xl">
@@ -105,6 +96,11 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                         </div>
                                     </div>
                                     <div className="space-y-5">
+                                        {msg.thinkingLine && (
+                                            <div className="text-[11px] uppercase tracking-wider text-cyan-300/90 font-semibold">
+                                                {msg.thinkingLine}
+                                            </div>
+                                        )}
                                         <div>
                                             <p className="text-[11px] uppercase tracking-wider text-emerald-300/90 font-semibold mb-1.5">Plan</p>
                                             <p className="text-gray-200 text-lg leading-8 font-normal">
@@ -117,20 +113,6 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                 <p className="text-gray-100 text-lg leading-8 font-medium">
                                                     {parsed.question}
                                                 </p>
-                                            </div>
-                                        )}
-                                        {onQuickReply && (
-                                            <div className="flex flex-wrap gap-2 pt-1">
-                                                {chips.map((chip) => (
-                                                    <button
-                                                        key={`${msg.id}-${chip}`}
-                                                        onClick={() => onQuickReply(chip)}
-                                                        disabled={Boolean(isGenerating)}
-                                                        className={`px-3 py-1.5 rounded-full text-xs border transition-colors ${isGenerating ? 'bg-gray-800/60 border-gray-700 text-gray-500 cursor-not-allowed' : 'bg-gray-800 border-gray-600 text-gray-200 hover:bg-gray-700 hover:border-gray-500'}`}
-                                                    >
-                                                        {chip}
-                                                    </button>
-                                                ))}
                                             </div>
                                         )}
                                     </div>
@@ -185,8 +167,24 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                     }
 
                     // 3. VIDEO / GENERATION (Existing Layout)
-                    const showMediaFrame = Boolean(msg.isGenerating || msg.imageUrl || msg.videoUrl || msg.error);
+                    const isIntentPlanningPhase = Boolean(
+                        msg.isGenerating &&
+                        !msg.refinedPrompt &&
+                        !msg.videoUrl &&
+                        !msg.imageUrl &&
+                        !msg.error &&
+                        msg.prompt !== 'Generating final video...'
+                    );
+                    const showMediaFrame = Boolean(
+                        !isIntentPlanningPhase &&
+                        (msg.isGenerating || msg.imageUrl || msg.videoUrl || msg.error)
+                    );
                     const promptUsed = (msg.refinedPrompt || msg.prompt || '').trim();
+                    const hasAdjacentRefinedPrompt = Boolean(
+                        messages[index - 1]?.type === 'refined_prompt' ||
+                        messages[index + 1]?.type === 'refined_prompt'
+                    );
+                    const showPromptUsed = Boolean(showMediaFrame && promptUsed && !hasAdjacentRefinedPrompt);
                     const promptUsedBlocks = parsePromptBlocks(promptUsed);
                     const headerPrompt = msg.prompt === 'Generating final video...' ? 'Final video generation' : msg.prompt;
                     const aspectClass = msg.ratio === '9:16'
@@ -217,7 +215,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                 </div>
                             </div>
 
-                            {showMediaFrame && promptUsed && (
+                            {showPromptUsed && (
                                 <div className="mb-3 mx-auto max-w-3xl p-4 rounded-xl border border-indigo-400/25 bg-gradient-to-br from-indigo-950/40 to-slate-950/40">
                                     <div className="flex items-center justify-between mb-2">
                                         <p className="text-[10px] uppercase tracking-wider text-indigo-200/90 font-semibold">Prompt Used</p>
@@ -240,6 +238,17 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                 </div>
                             )}
 
+                            {isIntentPlanningPhase && (
+                                <div className="mx-11 mt-1 max-w-2xl rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3">
+                                    <p className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold mb-1">
+                                        Processing
+                                    </p>
+                                    <p className="text-sm text-gray-200">
+                                        {msg.statusText || 'Understanding your request...'}
+                                    </p>
+                                </div>
+                            )}
+
                             {/* Video / Loading State Container */}
                             {showMediaFrame && (
                                 <div className={`relative w-full ${mediaWidthClass} ${aspectClass} bg-black rounded-xl overflow-hidden shadow-2xl border border-gray-800/50 group-hover:border-indigo-500/30 transition-all duration-500 mx-auto`}>
@@ -254,6 +263,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                             </div>
                                             <div className="flex flex-col items-center gap-1">
                                                 <span className="text-[10px] font-medium tracking-widest uppercase opacity-40">Synthesizing</span>
+                                                <span className="text-[11px] text-gray-200">{msg.statusText || 'Working on your video...'}</span>
                                             </div>
                                             {msg.refinedPrompt && (
                                                 <div className="mt-3 mx-5 p-3 rounded-lg border border-white/10 bg-black/35 max-w-2xl">
@@ -305,6 +315,25 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                             <button className="mt-3 text-[10px] font-bold uppercase tracking-widest text-white/50 hover:text-white transition-colors">Retry</button>
                                         </div>
                                     ) : null}
+                                </div>
+                            )}
+
+                            {msg.videoUrl && msg.requestId && onRateVideo && (
+                                <div className="mt-3 mx-auto max-w-3xl flex items-center justify-end gap-2">
+                                    <span className="text-[11px] text-gray-400">Rate this video:</span>
+                                    {[1, 2, 3, 4, 5].map((star) => {
+                                        const active = Number(msg.rating || 0) >= star;
+                                        return (
+                                            <button
+                                                key={`${msg.id}-star-${star}`}
+                                                onClick={() => onRateVideo({ requestId: msg.requestId, rating: star })}
+                                                className={`text-lg leading-none transition-colors ${active ? 'text-yellow-400' : 'text-gray-500 hover:text-yellow-300'}`}
+                                                aria-label={`Rate ${star} star${star > 1 ? 's' : ''}`}
+                                            >
+                                                ★
+                                            </button>
+                                        );
+                                    })}
                                 </div>
                             )}
                         </div>

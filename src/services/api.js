@@ -27,6 +27,7 @@ export const generateVideo = async ({
     watermark,
     skillIds,
     customSkillPrompt,
+    referenceImageUri,
     getToken,
 }) => {
     const apiBase = import.meta.env.VITE_API_BASE_URL || '';
@@ -57,6 +58,7 @@ export const generateVideo = async ({
                 watermark,
                 skillIds,
                 customSkillPrompt,
+                referenceImageUri,
             }),
         });
 
@@ -148,14 +150,56 @@ export const fetchSharedChat = async (shareId) => {
     return response.json();
 };
 
-export const fetchHistory = async ({ getToken }) => {
+export const uploadReferenceImage = async ({ dataUrl, fileName, mimeType, getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+    const response = await fetch(`${apiBase}/api/upload-reference-image`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ dataUrl, fileName, mimeType }),
+    });
+    if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(errorText || 'Failed to upload image');
+    }
+    return response.json();
+};
+
+export const rateVideo = async ({ requestId, rating, getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+    const response = await fetch(`${apiBase}/api/rate-video`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ requestId, rating }),
+    });
+    if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(errorText || 'Failed to submit rating');
+    }
+    return response.json();
+};
+
+export const fetchHistory = async ({ getToken, offset = 0, limit = 6 }) => {
     const apiBase = import.meta.env.VITE_API_BASE_URL || '';
     const token = await getAuthTokenWithRetry(getToken);
     if (!token) {
         throw new Error('Unauthorized: missing auth token. Please sign in again.');
     }
 
-    const response = await fetch(`${apiBase}/api/history`, {
+    const response = await fetch(`${apiBase}/api/history?offset=${encodeURIComponent(offset)}&limit=${encodeURIComponent(limit)}`, {
         method: 'GET',
         headers: {
             ...(token ? { Authorization: `Bearer ${token}` } : {}),

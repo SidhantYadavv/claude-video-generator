@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import Canvas from './Canvas';
 import BottomBar from './BottomBar';
 import SidebarLeft from './SidebarLeft';
-import { generateVideo, fetchHistory, bootstrapUser, fetchSkills, createShare } from '../services/api';
+import { generateVideo, fetchHistory, bootstrapUser, fetchSkills, createShare, uploadReferenceImage, rateVideo } from '../services/api';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth, useClerk, UserButton } from '@clerk/clerk-react';
 
@@ -34,17 +34,23 @@ function Studio() {
     ]);
     const [currentChatId, setCurrentChatId] = useState('default');
     const [isHistoryLoading, setIsHistoryLoading] = useState(false);
+    const [isHistoryLoadingMore, setIsHistoryLoadingMore] = useState(false);
+    const [historyHasMore, setHistoryHasMore] = useState(false);
+    const [historyNextOffset, setHistoryNextOffset] = useState(0);
     const [skills, setSkills] = useState([]);
     const [selectedSkillIds, setSelectedSkillIds] = useState([]);
     const [customSkillPrompt, setCustomSkillPrompt] = useState('');
     const [shareStatus, setShareStatus] = useState('');
+    const [referenceImage, setReferenceImage] = useState(null);
+    const [isUploadingImage, setIsUploadingImage] = useState(false);
+    const [quickChips, setQuickChips] = useState([]);
 
     // UI State
     const [isGenerating, setIsGenerating] = useState(false);
 
     // Hoisted Settings State
     const [prompt, setPrompt] = useState('');
-    const [model, setModel] = useState('Veo 3.1');
+    const [model, setModel] = useState('veo-3.1-fast-generate-001');
     const [ratio, setRatio] = useState('16:9');
     const [duration, setDuration] = useState('4s');
     const [resolution, setResolution] = useState('720p');
@@ -63,6 +69,7 @@ function Studio() {
     // State for Active Agent Plan
     const [activePlan, setActivePlan] = useState(null); // { originalPrompt, content }
     const historyVideoBlobUrlsRef = useRef([]);
+    const hydratedChatIdsRef = useRef(new Set());
 
     // Derived State
     const currentChat = chats.find(c => c.id === currentChatId) || chats[0];
@@ -78,7 +85,34 @@ function Studio() {
     const switchChat = (id) => {
         setCurrentChatId(id);
         setActivePlan(null); // Reset when switching chats? Maybe store plan in chat object?
-        // Simpler: Reset for now. If user switches back, they lose the "reply" context unless persisted.
+        hydrateChatVideos(id);
+    };
+
+    const resolvePlayableVideoUrl = async (url) => {
+        if (!url || typeof url !== 'string') return url;
+        const isProtectedVideoProxy = url.includes('/api/video-file?gcsUri=');
+        if (!isProtectedVideoProxy) return url;
+
+        const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+        const token = await getTokenWithRetry(getToken);
+        if (!token) return url;
+
+        try {
+            const absoluteUrl = url.startsWith('http') ? url : `${apiBase}${url}`;
+            const response = await fetch(absoluteUrl, {
+                method: 'GET',
+                headers: {
+                    Authorization: `Bearer ${token}`,
+                },
+            });
+            if (!response.ok) return url;
+            const blob = await response.blob();
+            const objectUrl = URL.createObjectURL(blob);
+            historyVideoBlobUrlsRef.current.push(objectUrl);
+            return objectUrl;
+        } catch {
+            return url;
+        }
     };
 
     const onGenerate = async (inputPrompt) => {
@@ -92,6 +126,7 @@ function Studio() {
         // Scenario 1: User is REPLYING to a Plan
         if (activePlan) {
             let loadingMsgId = null;
+            let stopThinkingTicker = null;
             const userReplyMsg = {
                 id: Date.now(),
                 type: 'user_reply',
@@ -109,6 +144,7 @@ function Studio() {
 
             setIsGenerating(true);
             setPrompt('');
+            setQuickChips([]);
 
             try {
                 const preview = await generateVideo({
@@ -125,6 +161,7 @@ function Studio() {
                     watermark,
                     skillIds: selectedSkillIds,
                     customSkillPrompt,
+                    referenceImageUri: referenceImage?.gcsUri,
                     getToken,
                 });
 
@@ -148,6 +185,7 @@ function Studio() {
                             type: 'video',
                             prompt: "Generating final video...",
                             isGenerating: true,
+                            statusText: 'Refining your brief...',
                             videoUrl: null,
                             ratio,
                             refinedPrompt: refinedPromptText || '',
@@ -157,6 +195,11 @@ function Studio() {
                     }
                     return chat;
                 }));
+                stopThinkingTicker = startThinkingTicker(currentChatId, loadingMsgId, [
+                    'Refining your brief...',
+                    'Applying camera plan...',
+                    'Rendering your final video...',
+                ]);
 
                 const result = await generateVideo({
                     prompt: activePlan.originalPrompt,
@@ -172,8 +215,10 @@ function Studio() {
                     watermark,
                     skillIds: selectedSkillIds,
                     customSkillPrompt,
+                    referenceImageUri: referenceImage?.gcsUri,
                     getToken,
                 });
+                const playableVideoUrl = await resolvePlayableVideoUrl(result.videoUrl);
 
                 // Update Loading Msg with Video Result
                 setChats(prev => prev.map(chat => {
@@ -182,7 +227,7 @@ function Studio() {
                             ...chat,
                             messages: chat.messages.map(msg =>
                                 msg.id === loadingMsgId
-                                    ? { ...msg, isGenerating: false, videoUrl: result.videoUrl, videoSourceUri: result.videoSourceUri, imageUrl: result.imageUrl, generatedText: result.generatedText || { title: result.title, description: result.description }, refinedPrompt: refinedPromptText || '' }
+                                    ? { ...msg, isGenerating: false, requestId: result.requestId, rating: result.rating ?? null, videoUrl: playableVideoUrl, videoSourceUri: result.videoSourceUri, imageUrl: result.imageUrl, generatedText: result.generatedText || { title: result.title, description: result.description }, refinedPrompt: refinedPromptText || '' }
                                     : msg
                             )
                         };
@@ -215,6 +260,7 @@ function Studio() {
                     return chat;
                 }));
             } finally {
+                if (stopThinkingTicker) stopThinkingTicker();
                 setIsGenerating(false);
             }
             return;
@@ -227,6 +273,7 @@ function Studio() {
             type: 'video', // Default container
             prompt: inputPrompt,
             isGenerating: true,
+            statusText: 'Understanding your request...',
             videoUrl: null,
             imageUrl: null,
             generatedText: null,
@@ -247,6 +294,12 @@ function Studio() {
 
         setIsGenerating(true);
         setPrompt('');
+        setQuickChips([]);
+        const stopThinkingTicker = startThinkingTicker(currentChatId, newMsgId, [
+            'Understanding your request...',
+            'Researching useful context...',
+            'Preparing direction options...',
+        ]);
 
         try {
             const result = await generateVideo({
@@ -260,8 +313,10 @@ function Studio() {
                 watermark,
                 skillIds: selectedSkillIds,
                 customSkillPrompt,
+                referenceImageUri: referenceImage?.gcsUri,
                 getToken,
             });
+            const playableVideoUrl = await resolvePlayableVideoUrl(result.videoUrl);
 
             if (result.type === 'plan') {
                 // Agent wants clarification
@@ -275,7 +330,12 @@ function Studio() {
                         updatedMessages.push({
                             id: Date.now(), // Unique ID
                             type: 'agent_plan',
-                            text: result.content,
+                            text: [
+                                result.plan ? `**Plan**: ${result.plan}` : null,
+                                result.question ? `**Question**: ${result.question}` : null,
+                                result.researchNote ? `**Research**: ${result.researchNote}` : null,
+                            ].filter(Boolean).join('\n\n') || result.content,
+                            thinkingLine: result.thinking || '',
                             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                         });
                         return { ...chat, messages: updatedMessages };
@@ -284,6 +344,11 @@ function Studio() {
                 }));
 
                 setActivePlan({ originalPrompt: inputPrompt, content: result.content });
+                setQuickChips(
+                    Array.isArray(result.chips) && result.chips.length > 0
+                        ? result.chips.slice(0, 3)
+                        : ['Option A', 'Option B', 'Just generate']
+                );
             } else {
                 // Generated Video Directly
                 setChats(prev => prev.map(chat => {
@@ -292,7 +357,7 @@ function Studio() {
                             ...chat,
                             messages: chat.messages.map(msg =>
                                 msg.id === newMessage.id
-                                    ? { ...msg, isGenerating: false, videoUrl: result.videoUrl, videoSourceUri: result.videoSourceUri, imageUrl: result.imageUrl, generatedText: result.generatedText || { title: result.title, description: result.description } }
+                                    ? { ...msg, isGenerating: false, requestId: result.requestId, rating: result.rating ?? null, videoUrl: playableVideoUrl, videoSourceUri: result.videoSourceUri, imageUrl: result.imageUrl, generatedText: result.generatedText || { title: result.title, description: result.description } }
                                     : msg
                             )
                         };
@@ -324,6 +389,7 @@ function Studio() {
                 return chat;
             }));
         } finally {
+            stopThinkingTicker();
             setIsGenerating(false);
         }
     };
@@ -335,6 +401,80 @@ function Studio() {
             return;
         }
         onGenerate(chipValue);
+    };
+
+    const startThinkingTicker = (chatId, messageId, stages) => {
+        if (!Array.isArray(stages) || stages.length === 0) return () => { };
+        let stageIndex = 0;
+        const applyStage = () => {
+            const statusText = stages[Math.min(stageIndex, stages.length - 1)];
+            setChats((prev) => prev.map((chat) => {
+                if (chat.id !== chatId) return chat;
+                return {
+                    ...chat,
+                    messages: chat.messages.map((msg) =>
+                        msg.id === messageId ? { ...msg, statusText } : msg
+                    ),
+                };
+            }));
+        };
+        applyStage();
+        const intervalId = setInterval(() => {
+            stageIndex += 1;
+            applyStage();
+        }, 1400);
+        return () => clearInterval(intervalId);
+    };
+
+    const fileToDataUrl = (file) => new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+    });
+
+    const handleImageUpload = async (file) => {
+        try {
+            setIsUploadingImage(true);
+            const dataUrl = await fileToDataUrl(file);
+            const uploaded = await uploadReferenceImage({
+                dataUrl,
+                fileName: file.name,
+                mimeType: file.type || 'image/jpeg',
+                getToken,
+            });
+            setReferenceImage({
+                gcsUri: uploaded.gcsUri,
+                previewUrl: uploaded.previewUrl,
+            });
+        } catch (error) {
+            console.error('Reference image upload failed:', error);
+            setShareStatus('Image upload failed.');
+            setTimeout(() => setShareStatus(''), 3000);
+        } finally {
+            setIsUploadingImage(false);
+        }
+    };
+
+    const handleRateVideo = async ({ requestId, rating }) => {
+        if (!requestId) return;
+        try {
+            await rateVideo({ requestId, rating, getToken });
+            setChats((prev) =>
+                prev.map((chat) =>
+                    chat.id === currentChatId
+                        ? {
+                            ...chat,
+                            messages: chat.messages.map((message) =>
+                                message.requestId === requestId ? { ...message, rating } : message
+                            ),
+                        }
+                        : chat
+                )
+            );
+        } catch (error) {
+            console.error('Rating failed:', error);
+        }
     };
 
     const extractGcsUriFromMessage = (message) => {
@@ -379,10 +519,11 @@ function Studio() {
         }
     };
 
-    const hydrateHistoryVideoUrls = async (incomingChats) => {
+    const hydrateChatVideos = async (chatId, chatData = null) => {
+        if (!chatId || hydratedChatIdsRef.current.has(chatId)) return;
         const apiBase = import.meta.env.VITE_API_BASE_URL || '';
         const token = await getTokenWithRetry(getToken);
-        if (!token) return incomingChats;
+        if (!token) return;
 
         const resolveVideoUrl = async (url) => {
             if (!url || typeof url !== 'string') return url;
@@ -406,20 +547,51 @@ function Studio() {
             }
         };
 
-        const hydratedChats = [];
-        for (const chat of incomingChats) {
-            const hydratedMessages = [];
-            for (const msg of chat.messages || []) {
-                if (msg?.videoUrl) {
-                    const playableVideoUrl = await resolveVideoUrl(msg.videoUrl);
-                    hydratedMessages.push({ ...msg, videoUrl: playableVideoUrl });
-                } else {
-                    hydratedMessages.push(msg);
-                }
+        const targetChat = chatData || chats.find((chat) => chat.id === chatId);
+        if (!targetChat) return;
+        const hydratedMessages = [];
+        for (const msg of targetChat.messages || []) {
+            if (msg?.videoUrl) {
+                const playableVideoUrl = await resolveVideoUrl(msg.videoUrl);
+                hydratedMessages.push({ ...msg, videoUrl: playableVideoUrl });
+            } else {
+                hydratedMessages.push(msg);
             }
-            hydratedChats.push({ ...chat, messages: hydratedMessages });
         }
-        return hydratedChats;
+        hydratedChatIdsRef.current.add(chatId);
+        setChats((prev) => prev.map((chat) => (chat.id === chatId ? { ...chat, messages: hydratedMessages } : chat)));
+    };
+
+    const loadHistoryPage = async ({ offset = 0, append = false }) => {
+        const data = await fetchHistory({ getToken, offset, limit: 6 });
+        if (Array.isArray(data?.chats)) {
+            setChats((prev) => {
+                if (!append) return data.chats;
+                const merged = [...prev];
+                for (const chat of data.chats) {
+                    if (!merged.some((existing) => existing.id === chat.id)) merged.push(chat);
+                }
+                return merged;
+            });
+            setHistoryHasMore(Boolean(data?.page?.hasMore));
+            setHistoryNextOffset(Number(data?.page?.nextOffset || 0));
+            if (!append && data.chats.length > 0) {
+                setCurrentChatId(data.chats[0].id);
+                await hydrateChatVideos(data.chats[0].id, data.chats[0]);
+            }
+        }
+    };
+
+    const handleLoadMoreHistory = async () => {
+        if (isHistoryLoadingMore || !historyHasMore) return;
+        try {
+            setIsHistoryLoadingMore(true);
+            await loadHistoryPage({ offset: historyNextOffset, append: true });
+        } catch (error) {
+            console.warn('Failed to load more history:', error);
+        } finally {
+            setIsHistoryLoadingMore(false);
+        }
     };
 
     // Effect to handle prompt from Location State or Query Params
@@ -429,12 +601,7 @@ function Studio() {
             setIsHistoryLoading(true);
             try {
                 await bootstrapUser({ getToken });
-                const data = await fetchHistory({ getToken });
-                if (Array.isArray(data?.chats) && data.chats.length > 0) {
-                    const hydratedChats = await hydrateHistoryVideoUrls(data.chats);
-                    setChats(hydratedChats);
-                    setCurrentChatId(hydratedChats[0].id);
-                }
+                await loadHistoryPage({ offset: 0, append: false });
                 hasLoadedHistoryRef.current = true;
                 historyLoadAttemptsRef.current = 0;
             } catch (error) {
@@ -473,6 +640,12 @@ function Studio() {
             }
         }
     }, [isSignedIn]);
+
+    useEffect(() => {
+        if (currentChatId) {
+            hydrateChatVideos(currentChatId);
+        }
+    }, [currentChatId]);
 
     useEffect(() => {
         const loadSkills = async () => {
@@ -526,6 +699,9 @@ function Studio() {
                 currentChatId={currentChatId}
                 switchChat={switchChat}
                 createNewChat={createNewChat}
+                onLoadMore={handleLoadMoreHistory}
+                hasMore={historyHasMore}
+                isLoadingMore={isHistoryLoadingMore}
             />
 
             {/* Main Content Area */}
@@ -555,8 +731,25 @@ function Studio() {
                         onQuickReply={handleQuickReply}
                         isGenerating={isGenerating}
                         isHistoryLoading={isHistoryLoading}
+                        onRateVideo={handleRateVideo}
                     />
                 </div>
+                {activePlan && quickChips.length > 0 && (
+                    <div className="absolute bottom-44 md:bottom-48 left-1/2 -translate-x-1/2 z-[70] w-full max-w-4xl px-6 pointer-events-none">
+                        <div className="flex flex-wrap gap-2 justify-center">
+                            {quickChips.map((chip) => (
+                                <button
+                                    key={`quick-chip-${chip}`}
+                                    onClick={() => handleQuickReply(chip)}
+                                    disabled={isGenerating}
+                                    className={`pointer-events-auto px-4 py-2 rounded-full text-sm border backdrop-blur-md transition-colors ${isGenerating ? 'bg-gray-800/70 border-gray-700 text-gray-500 cursor-not-allowed' : 'bg-indigo-900/75 border-indigo-300/40 text-indigo-100 hover:bg-indigo-800/80'}`}
+                                >
+                                    {chip}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                )}
                 <BottomBar
                     prompt={prompt} setPrompt={setPrompt}
                     model={model} setModel={setModel}
@@ -571,6 +764,9 @@ function Studio() {
                     setSelectedSkillIds={setSelectedSkillIds}
                     customSkillPrompt={customSkillPrompt}
                     setCustomSkillPrompt={setCustomSkillPrompt}
+                    onImageUpload={handleImageUpload}
+                    uploadedImagePreviewUrl={referenceImage?.previewUrl}
+                    isUploadingImage={isUploadingImage}
                 />
             </div>
         </div>

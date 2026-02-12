@@ -15,10 +15,12 @@ import {
   ensureSchema,
   getAllAgentMemory,
   getSharedChatSnapshot,
+  getTopRatedGeneratePatterns,
   getRecentAgentMemory,
   getSuccessfulVideoRequests,
   markGenerateFailure,
   markGenerateSuccess,
+  rateGenerateRequest,
   recordGenerationUsage,
   upsertUser,
 } from './db.js';
@@ -37,7 +39,7 @@ app.use(
     credentials: true,
   })
 );
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '12mb' }));
 app.use(clerkMiddleware());
 
 app.get('/health', (_req, res) => {
@@ -65,6 +67,21 @@ const parseGcsUri = (videoUri) => {
   const match = videoUri.match(/^gs:\/\/([^/]+)\/(.+)$/);
   if (!match) return null;
   return { bucketName: match[1], objectPath: match[2] };
+};
+
+const parseBucketFromOutputUri = () => {
+  const outputUri = String(process.env.VERTEX_OUTPUT_GCS_URI || '');
+  const parsed = parseGcsUri(outputUri.endsWith('/') ? `${outputUri}placeholder` : `${outputUri}/placeholder`);
+  return parsed?.bucketName || null;
+};
+
+const parseDataUrl = (value = '') => {
+  const match = String(value).match(/^data:([^;]+);base64,(.+)$/);
+  if (!match) return null;
+  return {
+    mimeType: match[1],
+    buffer: Buffer.from(match[2], 'base64'),
+  };
 };
 
 const buildApiBaseUrl = (req) => {
@@ -186,6 +203,8 @@ app.get('/api/video-file', requireApiAuth, async (req, res) => {
 
 app.get('/api/history', requireApiAuth, async (req, res) => {
   try {
+    const offset = Math.max(0, Number(req.query.offset || 0));
+    const limit = Math.min(20, Math.max(1, Number(req.query.limit || 6)));
     const { userId } = getAuth(req);
     if (!userId) {
       res.status(401).send('Unauthorized');
@@ -194,8 +213,8 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
     await syncAuthenticatedUser(userId);
 
     const [memoryEntries, videoRequests] = await Promise.all([
-      getAllAgentMemory({ clerkUserId: userId, limit: 1200 }),
-      getSuccessfulVideoRequests({ clerkUserId: userId, limit: 400 }),
+      getAllAgentMemory({ clerkUserId: userId, limit: 600 }),
+      getSuccessfulVideoRequests({ clerkUserId: userId, limit: 250 }),
     ]);
 
     const events = [];
@@ -217,15 +236,45 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
         : video.video_uri;
       events.push({
         kind: 'video',
+        requestId: video.id,
         conversationId: video.conversation_id || 'default',
-        createdAt: video.created_at,
+        createdAt: video.event_at || video.completed_at || video.created_at,
         prompt: video.user_response || video.prompt || 'Generated video',
         videoUrl: resolvedVideoUrl,
         videoSourceUri: video.video_uri,
+        rating: video.rating == null ? null : Number(video.rating),
       });
     }
 
-    events.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+    const eventPriority = (event) => {
+      if (event.kind === 'video') return 5;
+      const roleOrder = {
+        user_prompt: 1,
+        agent_plan: 2,
+        user_reply: 3,
+        final_prompt: 4,
+        video_meta: 6,
+      };
+      return roleOrder[event.role] || 10;
+    };
+    events.sort((a, b) => {
+      const timeDiff = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      // Keep refined prompt before video when both belong to the same generation window.
+      if (
+        a.conversationId === b.conversationId &&
+        Math.abs(timeDiff) <= 5 * 60 * 1000
+      ) {
+        const memoryRoleBeforeVideo = new Set(['user_reply', 'final_prompt']);
+        const involvesVideoAndOrderedMemory =
+          (a.kind === 'video' && b.kind === 'memory' && memoryRoleBeforeVideo.has(b.role)) ||
+          (b.kind === 'video' && a.kind === 'memory' && memoryRoleBeforeVideo.has(a.role));
+        if (involvesVideoAndOrderedMemory) {
+          return eventPriority(a) - eventPriority(b);
+        }
+      }
+      if (timeDiff !== 0) return timeDiff;
+      return eventPriority(a) - eventPriority(b);
+    });
     const chatsById = new Map();
 
     const ensureChat = (conversationId) => {
@@ -285,6 +334,8 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
         chat.messages.push({
           id: `${event.conversationId}-video-${chat.messages.length}`,
           type: 'video',
+          requestId: event.requestId,
+          rating: event.rating,
           prompt: event.prompt,
           videoUrl: event.videoUrl,
           videoSourceUri: event.videoSourceUri,
@@ -294,11 +345,16 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
       }
     }
 
-    const chats = Array.from(chatsById.values())
+    const allChats = Array.from(chatsById.values())
       .sort((a, b) => new Date(b.firstAt || 0).getTime() - new Date(a.firstAt || 0).getTime())
       .map(({ firstAt: _firstAt, ...chat }) => chat);
+    const chats = allChats.slice(offset, offset + limit);
+    const hasMore = offset + chats.length < allChats.length;
 
-    res.json({ chats });
+    res.json({
+      chats,
+      page: { offset, limit, hasMore, nextOffset: offset + chats.length },
+    });
   } catch (error) {
     console.error('History Error:', error);
     res.status(500).send(error instanceof Error ? error.message : 'Failed to load history');
@@ -317,6 +373,101 @@ app.post('/api/bootstrap', requireApiAuth, async (req, res) => {
   } catch (error) {
     console.error('Bootstrap Error:', error);
     res.status(500).send(error instanceof Error ? error.message : 'Failed to bootstrap user');
+  }
+});
+
+app.post('/api/upload-reference-image', requireApiAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+    const { dataUrl, fileName, mimeType } = req.body ?? {};
+    const parsed = parseDataUrl(dataUrl);
+    if (!parsed || !parsed.buffer?.length) {
+      res.status(400).send('Invalid image payload');
+      return;
+    }
+    if (parsed.buffer.length > 8 * 1024 * 1024) {
+      res.status(400).send('Image is too large (max 8MB)');
+      return;
+    }
+    const bucketName = parseBucketFromOutputUri();
+    if (!bucketName) {
+      res.status(500).send('Missing VERTEX_OUTPUT_GCS_URI bucket configuration');
+      return;
+    }
+    const ext =
+      String(fileName || '').split('.').pop()?.toLowerCase() ||
+      (String(mimeType || parsed.mimeType).includes('png') ? 'png' : 'jpg');
+    const objectPath = `reference-images/${userId}/${Date.now()}-${randomUUID()}.${ext}`;
+    const file = storage.bucket(bucketName).file(objectPath);
+    await file.save(parsed.buffer, {
+      contentType: mimeType || parsed.mimeType || 'image/jpeg',
+      resumable: false,
+    });
+    const gcsUri = `gs://${bucketName}/${objectPath}`;
+    const apiBaseUrl = buildApiBaseUrl(req);
+    res.json({
+      gcsUri,
+      previewUrl: `${apiBaseUrl}/api/reference-image-file?gcsUri=${encodeURIComponent(gcsUri)}`,
+    });
+  } catch (error) {
+    console.error('Upload reference image error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to upload image');
+  }
+});
+
+app.get('/api/reference-image-file', requireApiAuth, async (req, res) => {
+  try {
+    const gcsUri = String(req.query.gcsUri || '');
+    const parsed = parseGcsUri(gcsUri);
+    if (!parsed) {
+      res.status(400).send('Invalid gcsUri');
+      return;
+    }
+    const file = storage.bucket(parsed.bucketName).file(parsed.objectPath);
+    const [fileMetadata] = await file.getMetadata();
+    res.setHeader('Content-Type', fileMetadata.contentType || 'image/jpeg');
+    res.setHeader('Content-Length', String(fileMetadata.size));
+    file.createReadStream().pipe(res);
+  } catch (error) {
+    console.error('Reference image stream error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to stream image');
+  }
+});
+
+app.post('/api/rate-video', requireApiAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+    const requestId = String(req.body?.requestId || '');
+    const rating = Number(req.body?.rating || 0);
+    if (!requestId || !Number.isInteger(rating) || rating < 1 || rating > 5) {
+      res.status(400).send('Invalid requestId or rating');
+      return;
+    }
+    const rated = await rateGenerateRequest({ clerkUserId: userId, requestId, rating });
+    if (!rated) {
+      res.status(404).send('Video request not found');
+      return;
+    }
+    if (rating === 5) {
+      await addAgentMemoryEntry({
+        clerkUserId: userId,
+        conversationId: 'global',
+        role: 'five_star_pattern',
+        content: `Prompt: ${rated.user_response || rated.prompt || ''}`,
+      });
+    }
+    res.json({ ok: true, rating });
+  } catch (error) {
+    console.error('Rate video error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to rate video');
   }
 });
 
@@ -466,6 +617,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
     watermark,
     skillIds,
     customSkillPrompt,
+    referenceImageUri,
     conversationId = 'default',
   } =
     req.body ?? {};
@@ -478,7 +630,13 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
   // ... (env vars logic same) ...
   const projectId = process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT;
   const location = process.env.GCP_LOCATION || 'us-central1';
-  const veoModelId = process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-fast-generate-001';
+  const requestedVeoModel = String(model || '').trim();
+  const allowedVeoModels = new Set(['veo-3.1-fast-generate-001', 'veo-3.1-generate-001']);
+  const configuredDefaultVeoModel = String(process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-fast-generate-001').trim();
+  const defaultVeoModel = allowedVeoModels.has(configuredDefaultVeoModel)
+    ? configuredDefaultVeoModel
+    : 'veo-3.1-fast-generate-001';
+  const veoModelId = allowedVeoModels.has(requestedVeoModel) ? requestedVeoModel : defaultVeoModel;
   const outputStorageUri = process.env.VERTEX_OUTPUT_GCS_URI;
 
   if (!projectId) {
@@ -521,6 +679,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         resolution,
         promptEnhancement: Boolean(promptEnhancement),
         watermark: Boolean(watermark),
+        referenceImageUri,
         // TODO: Add 'status' column update for 'planning', 'clarifying'
       });
     }
@@ -546,6 +705,13 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       .map((row) => `[${row.role}] ${String(row.content || '').slice(0, 280)}`)
       .join('\n')
       .slice(0, 3000);
+    const topRatedPatterns = await getTopRatedGeneratePatterns({
+      clerkUserId: userId || 'unknown',
+      limit: 10,
+    });
+    const topRatedContext = topRatedPatterns
+      .map((row, idx) => `${idx + 1}. ${(row.user_response || row.prompt || '').slice(0, 280)}`)
+      .join('\n');
 
     const availableSkills = await readSkillFiles();
     const selectedSkillIdSet = new Set(Array.isArray(skillIds) ? skillIds.map((item) => String(item)) : []);
@@ -563,7 +729,9 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       previousPlan,
       previewOnly,
       refinedPrompt,
-      memoryContext,
+      memoryContext: [memoryContext, topRatedContext ? `Top 5-star prompts:\n${topRatedContext}` : '']
+        .filter(Boolean)
+        .join('\n\n'),
       model,
       ratio,
       durationSeconds,
@@ -571,6 +739,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       promptEnhancement,
       watermark,
       skillContext: combinedSkillContext,
+      referenceImageUri,
       outputStorageUri,
       projectId,
       location,
@@ -603,6 +772,11 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       res.json({
         type: 'plan',
         content: result.content,
+        thinking: result?.metadata?.thinking_line || 'Built a quick creative plan.',
+        plan: result?.metadata?.plan || '',
+        question: result?.metadata?.question || '',
+        chips: Array.isArray(result?.metadata?.chips) ? result.metadata.chips : [],
+        researchNote: result?.metadata?.research_note || '',
         requestId // meaningful only if we track this intermediate state
       });
       return;
@@ -625,13 +799,6 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
 
       // Save metadata if available
       const metadata = result.metadata || {};
-      await markGenerateSuccess({
-        requestId,
-        operationName: result.operationName,
-        videoUri: result.videoUri,
-        // TODO: schema update needed for: title, description, tags, enhanced_prompt
-        // We'll pass them to DB function, but ensure DB accepts them first or update schema
-      });
       await addAgentMemoryEntry({
         clerkUserId: userId || 'unknown',
         conversationId,
@@ -654,6 +821,12 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
           content: `Title: ${result.metadata?.title || 'Generated Video'} | Description: ${result.metadata?.description || ''}`,
         });
       }
+      await markGenerateSuccess({
+        requestId,
+        operationName: result.operationName,
+        videoUri: result.videoUri,
+        // Keep completed_at after final_prompt/video_meta writes so history order is stable on refresh.
+      });
 
       if (result.videoUri) {
         const apiBaseUrl = buildApiBaseUrl(req);
@@ -663,6 +836,8 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
           : result.videoUri;
         res.json({
           type: 'video',
+          requestId,
+          rating: null,
           videoUrl: resolvedVideoUrl,
           videoSourceUri: result.videoUri,
           title: result?.metadata?.title || 'Generated Video',

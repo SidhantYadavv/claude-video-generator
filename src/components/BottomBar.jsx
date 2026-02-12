@@ -13,9 +13,17 @@ const BottomBar = ({
     setSelectedSkillIds,
     customSkillPrompt = '',
     setCustomSkillPrompt,
+    onImageUpload,
+    uploadedImagePreviewUrl,
+    isUploadingImage = false,
 }) => {
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
     const timeoutRef = React.useRef(null);
+    const modelOptions = [
+        { value: 'veo-3.1-fast-generate-001', label: 'Veo 3.1 Fast' },
+        { value: 'veo-3.1-generate-001', label: 'Veo 3.1 Quality' },
+    ];
+    const selectedModel = modelOptions.find((item) => item.value === model) || modelOptions[0];
 
     const openSettings = () => {
         if (timeoutRef.current) clearTimeout(timeoutRef.current);
@@ -30,17 +38,28 @@ const BottomBar = ({
 
     return (
         <div className="absolute bottom-8 left-1/2 transform -translate-x-1/2 w-full max-w-4xl px-4 z-50">
+            <input
+                id="reference-image-input"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file && onImageUpload) onImageUpload(file);
+                    event.target.value = '';
+                }}
+            />
             {/* Main Bar Container */}
             <div className="bg-brand-panel/90 backdrop-blur-md border border-gray-700 rounded-3xl p-2 flex flex-col shadow-2xl">
 
                 {/* Input Area */}
                 <div className="flex items-center w-full">
                     {/* Media Upload Icon Placeholder */}
-                    <button className="p-3 text-gray-400 hover:text-white transition-colors">
+                    <label htmlFor="reference-image-input" className="p-3 text-gray-400 hover:text-white transition-colors cursor-pointer">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6">
                             <path strokeLinecap="round" strokeLinejoin="round" d="m2.25 15.75 5.159-5.159a2.25 2.25 0 0 1 3.182 0l5.159 5.159m-1.5-1.5 1.409-1.409a2.25 2.25 0 0 1 3.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 0 0 1.5-1.5V6a1.5 1.5 0 0 0-1.5-1.5H3.75A1.5 1.5 0 0 0 2.25 6v12a1.5 1.5 0 0 0 1.5 1.5Zm10.5-11.25h.008v.008h-.008V8.25Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z" />
                         </svg>
-                    </button>
+                    </label>
 
                     <input
                         type="text"
@@ -62,7 +81,7 @@ const BottomBar = ({
                                 onMouseLeave={closeSettings}
                                 className="bg-gray-800 hover:bg-gray-700 text-xs text-gray-300 px-3 py-1.5 rounded-full flex items-center gap-2 border border-gray-600 transition-colors"
                             >
-                                <span>{model}</span>
+                                <span>{selectedModel.label}</span>
                                 <span className="w-1 h-1 bg-gray-500 rounded-full"></span>
                                 <span>{ratio}</span>
                                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-3 h-3">
@@ -80,10 +99,14 @@ const BottomBar = ({
                                                 <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Model</label>
                                                 <select
                                                     value={model}
-                                                    onChange={() => setModel('Veo 3.1')}
+                                                    onChange={(e) => setModel(e.target.value)}
                                                     className="w-full bg-brand-dark border border-gray-600 rounded p-1.5 text-xs text-white outline-none"
                                                 >
-                                                    <option>Veo 3.1</option>
+                                                    {modelOptions.map((option) => (
+                                                        <option key={option.value} value={option.value}>
+                                                            {option.label}
+                                                        </option>
+                                                    ))}
                                                 </select>
                                             </div>
                                             {/* Ratio */}
@@ -196,10 +219,18 @@ const BottomBar = ({
                     </div>
                 </div>
             </div>
+            {(uploadedImagePreviewUrl || isUploadingImage) && (
+                <div className="mt-2 flex items-center justify-center gap-2 text-xs text-gray-300">
+                    {uploadedImagePreviewUrl && (
+                        <img src={uploadedImagePreviewUrl} alt="Reference upload" className="h-8 w-8 rounded object-cover border border-white/20" />
+                    )}
+                    <span>{isUploadingImage ? 'Uploading reference image...' : 'Reference image attached'}</span>
+                </div>
+            )}
             <div className="text-center mt-2 text-xs text-gray-500">
                 <span>Draft Mode</span>
                 <span className="mx-2">•</span>
-                <span>{model}</span>
+                <span>{selectedModel.label}</span>
                 <span className="mx-2">•</span>
                 <span>{ratio}</span>
             </div>

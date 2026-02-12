@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 
-const SidebarLeft = ({ chats, currentChatId, switchChat, createNewChat }) => {
+const SidebarLeft = ({ chats, currentChatId, switchChat, createNewChat, onLoadMore, hasMore, isLoadingMore }) => {
     const [isHovered, setIsHovered] = useState(false);
 
     return (
@@ -71,6 +71,15 @@ const SidebarLeft = ({ chats, currentChatId, switchChat, createNewChat }) => {
                         )}
                     </button>
                 ))}
+                {hasMore && (
+                    <button
+                        onClick={onLoadMore}
+                        disabled={isLoadingMore}
+                        className={`w-full mt-2 px-3 py-2 rounded-lg text-xs border ${isLoadingMore ? 'border-gray-700 text-gray-500' : 'border-gray-600 text-gray-300 hover:bg-white/5'}`}
+                    >
+                        {isLoadingMore ? 'Loading...' : 'Load more'}
+                    </button>
+                )}
             </div>
 
             {/* User Profile / Footer (Optional) */}

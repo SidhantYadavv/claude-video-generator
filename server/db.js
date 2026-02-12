@@ -8,6 +8,13 @@ const defaultTrialDays = Number(process.env.DEFAULT_TRIAL_DAYS || 14);
 const defaultTrialVideoLimit = Number(process.env.TRIAL_VIDEO_GENERATIONS_LIMIT || 20);
 const defaultTrialSecondsLimit = Number(process.env.TRIAL_GENERATION_SECONDS_LIMIT || 240);
 const defaultTrialStorageMbLimit = Number(process.env.TRIAL_STORAGE_MB_LIMIT || 2048);
+const uwaterlooVideoLimit = Number(process.env.UWATERLOO_VIDEO_GENERATIONS_LIMIT || 100);
+const specialWaterlooEmails = new Set(
+  String(process.env.UWATERLOO_SPECIAL_EMAILS || 'martinochwat1@gmail.com')
+    .split(',')
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean)
+);
 
 let pool = null;
 
@@ -124,6 +131,12 @@ export async function ensureSchema() {
 
       ALTER TABLE generate_requests
       ADD COLUMN IF NOT EXISTS video_uri TEXT;
+
+      ALTER TABLE generate_requests
+      ADD COLUMN IF NOT EXISTS reference_image_uri TEXT;
+
+      ALTER TABLE generate_requests
+      ADD COLUMN IF NOT EXISTS rating SMALLINT;
 
       CREATE TABLE IF NOT EXISTS agent_memory_entries (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -374,6 +387,29 @@ export async function ensureSchema() {
       ]
     );
 
+    await pool.query(
+      `
+      INSERT INTO plans (
+        code,
+        name,
+        price_cents,
+        billing_interval,
+        trial_days,
+        video_generations_limit,
+        generation_seconds_limit,
+        storage_mb_limit,
+        is_active
+      )
+      VALUES ($1, $2, 0, 'month', 0, $3, NULL, NULL, true)
+      ON CONFLICT (code)
+      DO UPDATE SET
+        video_generations_limit = EXCLUDED.video_generations_limit,
+        is_active = true,
+        updated_at = NOW()
+    `,
+      ['uwaterloo_free', 'University of Waterloo Free', uwaterlooVideoLimit]
+    );
+
     console.log('Database schema ensured.');
   } catch (err) {
     console.warn('Failed to ensure schema (continuing without DB):', err.message);
@@ -382,6 +418,43 @@ export async function ensureSchema() {
 
 async function ensureFreeTrialSubscription(clerkUserId) {
   if (!clerkUserId) return;
+
+  const emailLookup = await safeQuery(
+    `
+    SELECT lower(email) AS email
+    FROM users
+    WHERE clerk_user_id = $1
+    LIMIT 1
+  `,
+    [clerkUserId]
+  );
+  const email = String(emailLookup?.rows?.[0]?.email || '').toLowerCase();
+  const isWaterlooAccount =
+    Boolean(email && email.endsWith('@uwaterloo.ca')) || specialWaterlooEmails.has(email);
+  const targetPlanCode = isWaterlooAccount ? 'uwaterloo_free' : 'free_trial';
+  const targetStatus = isWaterlooAccount ? 'active' : 'trialing';
+  const durationDays = isWaterlooAccount ? 36500 : null;
+
+  if (isWaterlooAccount) {
+    await safeQuery(
+      `
+      UPDATE subscriptions s
+      SET
+        plan_id = p.id,
+        status = 'active',
+        trial_end_at = NULL,
+        current_period_end = NOW() + interval '36500 days',
+        updated_at = NOW(),
+        last_event_type = 'waterloo_upgrade',
+        last_event_at = NOW()
+      FROM plans p
+      WHERE s.user_id = $1
+        AND s.status IN ('trialing', 'active', 'past_due')
+        AND p.code = 'uwaterloo_free'
+    `,
+      [clerkUserId]
+    );
+  }
 
   await safeQuery(
     `
@@ -395,7 +468,7 @@ async function ensureFreeTrialSubscription(clerkUserId) {
     selected_plan AS (
       SELECT id, trial_days
       FROM plans
-      WHERE code = 'free_trial' AND is_active = true
+      WHERE code = $2 AND is_active = true
       LIMIT 1
     ),
     inserted AS (
@@ -412,12 +485,15 @@ async function ensureFreeTrialSubscription(clerkUserId) {
       SELECT
         $1,
         p.id,
-        'trialing',
+        $3::text,
         'internal',
         NOW(),
-        NOW() + (p.trial_days || ' days')::interval,
+        CASE
+          WHEN $3::text = 'trialing' THEN NOW() + (p.trial_days || ' days')::interval
+          ELSE NULL
+        END,
         NOW(),
-        NOW() + (p.trial_days || ' days')::interval
+        NOW() + ((COALESCE($4::integer, p.trial_days)) || ' days')::interval
       FROM selected_plan p
       WHERE NOT EXISTS (SELECT 1 FROM active_existing)
       ON CONFLICT DO NOTHING
@@ -453,8 +529,14 @@ async function ensureFreeTrialSubscription(clerkUserId) {
         WHERE su.subscription_id = s.id
           AND su.period_start = s.current_period_start
       )
+    ON CONFLICT (subscription_id)
+    DO UPDATE SET
+      user_id = EXCLUDED.user_id,
+      period_start = EXCLUDED.period_start,
+      period_end = EXCLUDED.period_end,
+      updated_at = NOW()
   `,
-    [clerkUserId]
+    [clerkUserId, targetPlanCode, targetStatus, durationDays]
   );
 }
 
@@ -533,6 +615,7 @@ export async function createGenerateRequest(payload) {
     resolution,
     promptEnhancement,
     watermark,
+    referenceImageUri,
   } = payload;
 
   const result = await safeQuery(
@@ -546,10 +629,11 @@ export async function createGenerateRequest(payload) {
       ratio,
       duration_seconds,
       resolution,
+      reference_image_uri,
       prompt_enhancement,
       watermark
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
     RETURNING id
   `,
     [
@@ -561,6 +645,7 @@ export async function createGenerateRequest(payload) {
       ratio,
       durationSeconds,
       resolution,
+      referenceImageUri || null,
       promptEnhancement,
       watermark,
     ]
@@ -655,12 +740,15 @@ export async function getSuccessfulVideoRequests({ clerkUserId, limit = 200 }) {
       prompt,
       user_response,
       video_uri,
-      created_at
+      rating,
+      created_at,
+      completed_at,
+      COALESCE(completed_at, created_at) AS event_at
     FROM generate_requests
     WHERE clerk_user_id = $1
       AND status = 'succeeded'
       AND video_uri IS NOT NULL
-    ORDER BY created_at ASC
+    ORDER BY COALESCE(completed_at, created_at) ASC
     LIMIT $2
   `,
     [clerkUserId, safeLimit]
@@ -877,9 +965,10 @@ export async function checkGenerateAllowed({ clerkUserId }) {
     : Number(subscription.video_generations_limit);
 
   if (limit != null && used >= limit) {
+    const planLabel = subscription.plan_code === 'uwaterloo_free' ? 'Waterloo plan' : 'Trial';
     return {
       allowed: false,
-      reason: `Trial limit reached (${used}/${limit} videos). Upgrade to continue.`,
+      reason: `${planLabel} limit reached (${used}/${limit} videos).`,
       usage: { used, limit },
     };
   }
@@ -911,6 +1000,7 @@ export async function recordGenerationUsage({ clerkUserId, durationSeconds = 0, 
     )
     UPDATE subscription_usage su
     SET
+      user_id = $2::text,
       video_generations_used = su.video_generations_used + 1,
       generation_seconds_used = su.generation_seconds_used + $5::integer,
       event_count = su.event_count + 1,
@@ -1013,6 +1103,40 @@ export async function recordGenerationUsage({ clerkUserId, durationSeconds = 0, 
   `,
     [subscription.id, requestId || null]
   );
+}
+
+export async function rateGenerateRequest({ clerkUserId, requestId, rating }) {
+  if (!clerkUserId || !requestId) return null;
+  const normalizedRating = Math.max(1, Math.min(5, Number(rating || 0)));
+  const result = await safeQuery(
+    `
+    UPDATE generate_requests
+    SET rating = $3::smallint
+    WHERE id = $1
+      AND clerk_user_id = $2
+    RETURNING id, prompt, user_response, rating
+  `,
+    [requestId, clerkUserId, normalizedRating]
+  );
+  return result?.rows?.[0] || null;
+}
+
+export async function getTopRatedGeneratePatterns({ clerkUserId, limit = 12 }) {
+  if (!clerkUserId) return [];
+  const safeLimit = Math.max(1, Math.min(Number(limit) || 12, 50));
+  const result = await safeQuery(
+    `
+    SELECT prompt, user_response, rating, created_at
+    FROM generate_requests
+    WHERE clerk_user_id = $1
+      AND status = 'succeeded'
+      AND rating = 5
+    ORDER BY created_at DESC
+    LIMIT $2
+  `,
+    [clerkUserId, safeLimit]
+  );
+  return result?.rows || [];
 }
 
 export async function createSharedChatSnapshot({ shareId, ownerClerkUserId, title, chatPayload }) {

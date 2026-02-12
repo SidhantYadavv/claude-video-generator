@@ -14,6 +14,7 @@ const BottomBar = ({
     customSkillPrompt = '',
     setCustomSkillPrompt,
     onImageUpload,
+    onClearReferenceImage,
     uploadedImagePreviewUrl,
     isUploadingImage = false,
 }) => {
@@ -113,7 +114,7 @@ const BottomBar = ({
                                             <div>
                                                 <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Ratio</label>
                                                 <div className="flex gap-2 text-xs">
-                                                    {['16:9', '9:16', '1:1'].map(r => (
+                                                    {['16:9', '9:16'].map(r => (
                                                         <button
                                                             key={r}
                                                             onClick={() => setRatio(r)}
@@ -128,11 +129,16 @@ const BottomBar = ({
                                             <div>
                                                 <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Duration: {duration}</label>
                                                 <input
-                                                    type="range" min="4" max="30" step="1"
+                                                    type="range" min="4" max="8" step="2"
                                                     className="w-full accent-brand-accent h-1 bg-gray-700 rounded-lg appearance-none cursor-pointer"
                                                     value={parseInt(duration)}
                                                     onChange={(e) => setDuration(`${e.target.value}s`)}
                                                 />
+                                                <div className="mt-1 flex justify-between text-[10px] text-gray-500">
+                                                    <span>4s</span>
+                                                    <span>6s</span>
+                                                    <span>8s</span>
+                                                </div>
                                             </div>
                                             {/* Resolution */}
                                             <div>
@@ -225,6 +231,17 @@ const BottomBar = ({
                         <img src={uploadedImagePreviewUrl} alt="Reference upload" className="h-8 w-8 rounded object-cover border border-white/20" />
                     )}
                     <span>{isUploadingImage ? 'Uploading reference image...' : 'Reference image attached'}</span>
+                    {uploadedImagePreviewUrl && !isUploadingImage && onClearReferenceImage && (
+                        <button
+                            type="button"
+                            onClick={onClearReferenceImage}
+                            className="ml-1 inline-flex h-5 w-5 items-center justify-center rounded-full border border-white/20 text-[11px] text-gray-300 hover:text-white hover:border-white/50 transition-colors"
+                            aria-label="Remove reference image"
+                            title="Remove reference image"
+                        >
+                            x
+                        </button>
+                    )}
                 </div>
             )}
             <div className="text-center mt-2 text-xs text-gray-500">

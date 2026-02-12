@@ -28,6 +28,7 @@ export const generateVideo = async ({
     skillIds,
     customSkillPrompt,
     referenceImageUri,
+    referenceImageMimeType,
     getToken,
 }) => {
     const apiBase = import.meta.env.VITE_API_BASE_URL || '';
@@ -59,6 +60,7 @@ export const generateVideo = async ({
                 skillIds,
                 customSkillPrompt,
                 referenceImageUri,
+                referenceImageMimeType,
             }),
         });
 
@@ -70,9 +72,7 @@ export const generateVideo = async ({
         const contentType = response.headers.get('content-type');
 
         if (contentType && contentType.includes('application/json')) {
-            const data = await response.json();
-            console.log('[API] Received JSON response:', data);
-            return data;
+            return response.json();
         }
 
         const videoBlob = await response.blob();

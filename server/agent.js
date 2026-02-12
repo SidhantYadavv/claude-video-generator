@@ -27,6 +27,13 @@ const isModelNotFoundError = (error) => {
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const inferImageMimeTypeFromGcsUri = (uri = '') => {
+    const lower = String(uri).toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    return 'image/jpeg';
+};
 
 const stripHtmlTags = (value = '') => value.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
 
@@ -148,6 +155,7 @@ export const generateVideoFlow = ai.defineFlow(
             memoryContext: z.string().optional(),
             skillContext: z.string().optional(),
             referenceImageUri: z.string().optional(),
+            referenceImageMimeType: z.string().optional(),
             model: z.string().optional(),
             ratio: z.string().optional(),
             durationSeconds: z.number().optional(),
@@ -190,6 +198,7 @@ export const generateVideoFlow = ai.defineFlow(
             memoryContext = '',
             skillContext = '',
             referenceImageUri = '',
+            referenceImageMimeType = '',
             model,
             ratio = '16:9',
             durationSeconds = 4,
@@ -442,14 +451,26 @@ Output plain text only.`,
       Reference Image:
       ${referenceImageUri ? 'A first-frame reference image will be provided separately by the API.' : 'None.'}
       
-      Write a highly detailed, cinematic prompt for Veo 3.1. 
-      The generated prompt must follow the user's actual request and constraints closely.
-      Do not add unrelated creative themes that the user didn't ask for.
-      Do not include URLs, gs:// paths, or internal storage identifiers in the prompt text.
-      Do not mention implementation details such as API fields or gcsUri.
-      Include details about lighting, camera movement (pan, tilt, zoom), style, texture, and mood.
-      Keep it under 200 words. 
-      Output ONLY the prompt text.`,
+      Write a highly detailed, production-ready refined prompt for Veo 3.1.
+      The refined prompt must follow the user refinement exactly and merge it with the original request.
+      Keep all requested constraints (tone, setting, subjects, exclusions).
+      Do not add unrelated creative themes.
+      Do not include URLs, gs:// paths, or implementation details.
+
+      Output as plain text with these labeled sections:
+      **Goal**
+      **Subject & Setting**
+      **Shot List**
+      **Visual Direction**
+      **Negative Constraints**
+
+      Rules:
+      - Shot List must contain exactly 4 beats in order, each one sentence.
+      - Keep language concrete and visually testable.
+      - Mention camera movement and lighting explicitly.
+      - If user adds extra instructions, prioritize them over defaults.
+      - Keep total length under 180 words.
+      - Output ONLY the refined prompt text.`,
                 preferredModel: 'analysis',
             });
             finalPrompt = promptGenResponse.text;
@@ -505,8 +526,10 @@ Output plain text only.`,
         };
 
         if (referenceImageUri) {
+            const imageMimeType = String(referenceImageMimeType || '').trim() || inferImageMimeTypeFromGcsUri(referenceImageUri);
             requestBody.instances[0].image = {
                 gcsUri: referenceImageUri,
+                mimeType: imageMimeType,
             };
         }
 

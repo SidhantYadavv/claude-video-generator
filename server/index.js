@@ -412,6 +412,7 @@ app.post('/api/upload-reference-image', requireApiAuth, async (req, res) => {
     res.json({
       gcsUri,
       previewUrl: `${apiBaseUrl}/api/reference-image-file?gcsUri=${encodeURIComponent(gcsUri)}`,
+      mimeType: mimeType || parsed.mimeType || 'image/jpeg',
     });
   } catch (error) {
     console.error('Upload reference image error:', error);
@@ -618,6 +619,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
     skillIds,
     customSkillPrompt,
     referenceImageUri,
+    referenceImageMimeType,
     conversationId = 'default',
   } =
     req.body ?? {};
@@ -740,6 +742,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       watermark,
       skillContext: combinedSkillContext,
       referenceImageUri,
+      referenceImageMimeType,
       outputStorageUri,
       projectId,
       location,

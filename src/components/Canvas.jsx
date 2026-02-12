@@ -76,7 +76,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
     return (
         <div
             ref={scrollRef}
-            className="h-full w-full bg-brand-dark overflow-y-auto overflow-x-hidden pt-24 pb-64 px-4 md:px-20 lg:px-40 scroll-smooth"
+            className="h-full w-full bg-brand-dark overflow-y-auto overflow-x-hidden pt-24 pb-[19rem] md:pb-[21rem] px-4 md:px-20 lg:px-40 scroll-smooth"
         >
             <div className="max-w-4xl mx-auto space-y-12 pb-20">
                 {messages.map((msg, index) => {

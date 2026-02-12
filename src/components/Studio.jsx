@@ -7,6 +7,7 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth, useClerk, UserButton } from '@clerk/clerk-react';
 
 function Studio() {
+    const defaultChat = { id: 'default', title: 'New Story', messages: [] };
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const getTokenWithRetry = async (tokenGetter, attempts = 8, delayMs = 300) => {
         if (!tokenGetter) return null;
@@ -29,9 +30,7 @@ function Studio() {
     };
 
     // Data State
-    const [chats, setChats] = useState([
-        { id: 'default', title: 'New Story', messages: [] }
-    ]);
+    const [chats, setChats] = useState([defaultChat]);
     const [currentChatId, setCurrentChatId] = useState('default');
     const [isHistoryLoading, setIsHistoryLoading] = useState(false);
     const [isHistoryLoadingMore, setIsHistoryLoadingMore] = useState(false);
@@ -72,7 +71,7 @@ function Studio() {
     const hydratedChatIdsRef = useRef(new Set());
 
     // Derived State
-    const currentChat = chats.find(c => c.id === currentChatId) || chats[0];
+    const currentChat = chats.find(c => c.id === currentChatId) || chats[0] || defaultChat;
 
     const createNewChat = () => {
         const newId = Date.now().toString();
@@ -162,6 +161,7 @@ function Studio() {
                     skillIds: selectedSkillIds,
                     customSkillPrompt,
                     referenceImageUri: referenceImage?.gcsUri,
+                    referenceImageMimeType: referenceImage?.mimeType,
                     getToken,
                 });
 
@@ -216,6 +216,7 @@ function Studio() {
                     skillIds: selectedSkillIds,
                     customSkillPrompt,
                     referenceImageUri: referenceImage?.gcsUri,
+                    referenceImageMimeType: referenceImage?.mimeType,
                     getToken,
                 });
                 const playableVideoUrl = await resolvePlayableVideoUrl(result.videoUrl);
@@ -314,6 +315,7 @@ function Studio() {
                 skillIds: selectedSkillIds,
                 customSkillPrompt,
                 referenceImageUri: referenceImage?.gcsUri,
+                referenceImageMimeType: referenceImage?.mimeType,
                 getToken,
             });
             const playableVideoUrl = await resolvePlayableVideoUrl(result.videoUrl);
@@ -445,7 +447,10 @@ function Studio() {
             });
             setReferenceImage({
                 gcsUri: uploaded.gcsUri,
-                previewUrl: uploaded.previewUrl,
+                // Use local data URL for immediate preview so it does not depend on auth-protected image endpoint.
+                previewUrl: dataUrl,
+                serverPreviewUrl: uploaded.previewUrl,
+                mimeType: uploaded.mimeType || file.type || 'image/jpeg',
             });
         } catch (error) {
             console.error('Reference image upload failed:', error);
@@ -454,6 +459,10 @@ function Studio() {
         } finally {
             setIsUploadingImage(false);
         }
+    };
+
+    const handleClearReferenceImage = () => {
+        setReferenceImage(null);
     };
 
     const handleRateVideo = async ({ requestId, rating }) => {
@@ -566,7 +575,7 @@ function Studio() {
         const data = await fetchHistory({ getToken, offset, limit: 6 });
         if (Array.isArray(data?.chats)) {
             setChats((prev) => {
-                if (!append) return data.chats;
+                if (!append) return data.chats.length > 0 ? data.chats : [defaultChat];
                 const merged = [...prev];
                 for (const chat of data.chats) {
                     if (!merged.some((existing) => existing.id === chat.id)) merged.push(chat);
@@ -676,7 +685,7 @@ function Studio() {
     useEffect(() => {
         const paramPrompt = searchParams.get('prompt');
         if (paramPrompt && isSignedIn) {
-            const alreadyExists = currentChat.messages.some(m => m.prompt === paramPrompt);
+            const alreadyExists = (currentChat?.messages || []).some((m) => m.prompt === paramPrompt);
             if (!alreadyExists && !activePlan) { // Only auto-generate if not in active conversation
                 onGenerate(paramPrompt);
             }
@@ -690,7 +699,7 @@ function Studio() {
             onGenerate(initialPrompt);
             window.history.replaceState({}, document.title);
         }
-    }, [location.state, searchParams, currentChat.messages, isSignedIn, activePlan]);
+    }, [location.state, searchParams, currentChat?.messages, isSignedIn, activePlan]);
 
     return (
         <div className="relative w-full h-screen bg-brand-dark text-white font-sans overflow-hidden flex">
@@ -726,7 +735,7 @@ function Studio() {
 
                 <div className="flex-1 w-full h-full relative overflow-hidden">
                     <Canvas
-                        messages={currentChat.messages}
+                        messages={currentChat?.messages || []}
                         fullScreen={true}
                         onQuickReply={handleQuickReply}
                         isGenerating={isGenerating}
@@ -765,6 +774,7 @@ function Studio() {
                     customSkillPrompt={customSkillPrompt}
                     setCustomSkillPrompt={setCustomSkillPrompt}
                     onImageUpload={handleImageUpload}
+                    onClearReferenceImage={handleClearReferenceImage}
                     uploadedImagePreviewUrl={referenceImage?.previewUrl}
                     isUploadingImage={isUploadingImage}
                 />

@@ -38,7 +38,7 @@ const parsePromptBlocks = (text = '') => {
         });
 };
 
-const Canvas = ({ messages = [], onQuickReply, isGenerating }) => {
+const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = false }) => {
     const scrollRef = useRef(null);
 
     // Auto-scroll to bottom of messages
@@ -50,6 +50,23 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating }) => {
             });
         }
     }, [messages]);
+
+    if (isHistoryLoading) {
+        return (
+            <div className="h-full w-full bg-brand-dark overflow-y-auto pt-24 pb-40 px-4 md:px-20 lg:px-40">
+                <div className="max-w-4xl mx-auto space-y-8 animate-pulse">
+                    {[1, 2, 3].map((idx) => (
+                        <div key={`history-skeleton-${idx}`} className="rounded-2xl border border-white/10 bg-white/[0.03] p-5">
+                            <div className="h-3 w-32 rounded bg-white/10 mb-4" />
+                            <div className="h-4 w-2/3 rounded bg-white/10 mb-2" />
+                            <div className="h-4 w-1/2 rounded bg-white/10 mb-4" />
+                            <div className="h-44 w-full rounded-xl bg-white/10" />
+                        </div>
+                    ))}
+                </div>
+            </div>
+        );
+    }
 
     if (messages.length === 0) {
         return (
@@ -102,18 +119,20 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating }) => {
                                                 </p>
                                             </div>
                                         )}
-                                        <div className="flex flex-wrap gap-2 pt-1">
-                                            {chips.map((chip) => (
-                                                <button
-                                                    key={`${msg.id}-${chip}`}
-                                                    onClick={() => onQuickReply && onQuickReply(chip)}
-                                                    disabled={Boolean(isGenerating)}
-                                                    className={`px-3 py-1.5 rounded-full text-xs border transition-colors ${isGenerating ? 'bg-gray-800/60 border-gray-700 text-gray-500 cursor-not-allowed' : 'bg-gray-800 border-gray-600 text-gray-200 hover:bg-gray-700 hover:border-gray-500'}`}
-                                                >
-                                                    {chip}
-                                                </button>
-                                            ))}
-                                        </div>
+                                        {onQuickReply && (
+                                            <div className="flex flex-wrap gap-2 pt-1">
+                                                {chips.map((chip) => (
+                                                    <button
+                                                        key={`${msg.id}-${chip}`}
+                                                        onClick={() => onQuickReply(chip)}
+                                                        disabled={Boolean(isGenerating)}
+                                                        className={`px-3 py-1.5 rounded-full text-xs border transition-colors ${isGenerating ? 'bg-gray-800/60 border-gray-700 text-gray-500 cursor-not-allowed' : 'bg-gray-800 border-gray-600 text-gray-200 hover:bg-gray-700 hover:border-gray-500'}`}
+                                                    >
+                                                        {chip}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        )}
                                     </div>
                                 </div>
                             </div>

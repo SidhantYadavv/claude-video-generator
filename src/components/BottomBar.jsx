@@ -7,7 +7,12 @@ const BottomBar = ({
     duration, setDuration,
     resolution, setResolution,
     watermark, setWatermark,
-    isGenerating, onGenerate
+    isGenerating, onGenerate,
+    skills = [],
+    selectedSkillIds = [],
+    setSelectedSkillIds,
+    customSkillPrompt = '',
+    setCustomSkillPrompt,
 }) => {
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
     const timeoutRef = React.useRef(null);
@@ -100,7 +105,7 @@ const BottomBar = ({
                                             <div>
                                                 <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Duration: {duration}</label>
                                                 <input
-                                                    type="range" min="4" max="8" step="4"
+                                                    type="range" min="4" max="30" step="1"
                                                     className="w-full accent-brand-accent h-1 bg-gray-700 rounded-lg appearance-none cursor-pointer"
                                                     value={parseInt(duration)}
                                                     onChange={(e) => setDuration(`${e.target.value}s`)}
@@ -120,6 +125,45 @@ const BottomBar = ({
                                                         </button>
                                                     ))}
                                                 </div>
+                                            </div>
+                                            {/* Skills */}
+                                            <div>
+                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Agent Skills</label>
+                                                <div className="max-h-24 overflow-y-auto space-y-1.5 rounded border border-gray-700 bg-brand-dark p-2">
+                                                    {skills.length === 0 && (
+                                                        <p className="text-[11px] text-gray-500">No skill files found.</p>
+                                                    )}
+                                                    {skills.map((skill) => {
+                                                        const checked = selectedSkillIds.includes(skill.id);
+                                                        return (
+                                                            <label key={skill.id} className="flex items-center gap-2 text-[11px] text-gray-300">
+                                                                <input
+                                                                    type="checkbox"
+                                                                    checked={checked}
+                                                                    onChange={(e) => {
+                                                                        if (!setSelectedSkillIds) return;
+                                                                        if (e.target.checked) {
+                                                                            setSelectedSkillIds((prev) => [...new Set([...prev, skill.id])]);
+                                                                        } else {
+                                                                            setSelectedSkillIds((prev) => prev.filter((id) => id !== skill.id));
+                                                                        }
+                                                                    }}
+                                                                />
+                                                                <span>{skill.label}</span>
+                                                            </label>
+                                                        );
+                                                    })}
+                                                </div>
+                                            </div>
+                                            {/* Custom Skill Prompt */}
+                                            <div>
+                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Custom System Prompt</label>
+                                                <textarea
+                                                    value={customSkillPrompt}
+                                                    onChange={(e) => setCustomSkillPrompt && setCustomSkillPrompt(e.target.value)}
+                                                    className="w-full bg-brand-dark border border-gray-600 rounded p-1.5 text-xs text-white outline-none min-h-16"
+                                                    placeholder="Optional shared guidance for this generation..."
+                                                />
                                             </div>
                                         </div>
                                         {/* Arrow pointing down */}

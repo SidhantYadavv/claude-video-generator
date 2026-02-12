@@ -2,9 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import Canvas from './Canvas';
 import BottomBar from './BottomBar';
 import SidebarLeft from './SidebarLeft';
-import ModeSwitcher from './ModeSwitcher';
-import CanvasLayout from './CanvasMode/CanvasLayout';
-import { generateVideo, fetchHistory, bootstrapUser } from '../services/api';
+import { generateVideo, fetchHistory, bootstrapUser, fetchSkills, createShare } from '../services/api';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth, useClerk, UserButton } from '@clerk/clerk-react';
 
@@ -30,15 +28,16 @@ function Studio() {
         );
     };
 
-    // Mode State
-    const [mode, setMode] = useState('chat'); // 'chat' | 'canvas'
-
     // Data State
     const [chats, setChats] = useState([
         { id: 'default', title: 'New Story', messages: [] }
     ]);
     const [currentChatId, setCurrentChatId] = useState('default');
-    const [timeline, setTimeline] = useState([]); // Timeline clips
+    const [isHistoryLoading, setIsHistoryLoading] = useState(false);
+    const [skills, setSkills] = useState([]);
+    const [selectedSkillIds, setSelectedSkillIds] = useState([]);
+    const [customSkillPrompt, setCustomSkillPrompt] = useState('');
+    const [shareStatus, setShareStatus] = useState('');
 
     // UI State
     const [isGenerating, setIsGenerating] = useState(false);
@@ -124,6 +123,8 @@ function Studio() {
                     resolution,
                     promptEnhancement: false,
                     watermark,
+                    skillIds: selectedSkillIds,
+                    customSkillPrompt,
                     getToken,
                 });
 
@@ -169,6 +170,8 @@ function Studio() {
                     resolution,
                     promptEnhancement: false, // Already enhanced by agent flow
                     watermark,
+                    skillIds: selectedSkillIds,
+                    customSkillPrompt,
                     getToken,
                 });
 
@@ -179,7 +182,7 @@ function Studio() {
                             ...chat,
                             messages: chat.messages.map(msg =>
                                 msg.id === loadingMsgId
-                                    ? { ...msg, isGenerating: false, videoUrl: result.videoUrl, imageUrl: result.imageUrl, generatedText: result.generatedText || { title: result.title, description: result.description }, refinedPrompt: refinedPromptText || '' }
+                                    ? { ...msg, isGenerating: false, videoUrl: result.videoUrl, videoSourceUri: result.videoSourceUri, imageUrl: result.imageUrl, generatedText: result.generatedText || { title: result.title, description: result.description }, refinedPrompt: refinedPromptText || '' }
                                     : msg
                             )
                         };
@@ -255,6 +258,8 @@ function Studio() {
                 resolution,
                 promptEnhancement: false,
                 watermark,
+                skillIds: selectedSkillIds,
+                customSkillPrompt,
                 getToken,
             });
 
@@ -287,7 +292,7 @@ function Studio() {
                             ...chat,
                             messages: chat.messages.map(msg =>
                                 msg.id === newMessage.id
-                                    ? { ...msg, isGenerating: false, videoUrl: result.videoUrl, imageUrl: result.imageUrl, generatedText: result.generatedText || { title: result.title, description: result.description } }
+                                    ? { ...msg, isGenerating: false, videoUrl: result.videoUrl, videoSourceUri: result.videoSourceUri, imageUrl: result.imageUrl, generatedText: result.generatedText || { title: result.title, description: result.description } }
                                     : msg
                             )
                         };
@@ -330,6 +335,48 @@ function Studio() {
             return;
         }
         onGenerate(chipValue);
+    };
+
+    const extractGcsUriFromMessage = (message) => {
+        if (message?.videoSourceUri && String(message.videoSourceUri).startsWith('gs://')) {
+            return message.videoSourceUri;
+        }
+        const rawUrl = String(message?.videoUrl || '');
+        if (!rawUrl) return null;
+        if (rawUrl.startsWith('gs://')) return rawUrl;
+        try {
+            const parsed = new URL(rawUrl, window.location.origin);
+            const gcsUri = parsed.searchParams.get('gcsUri');
+            return gcsUri && gcsUri.startsWith('gs://') ? gcsUri : null;
+        } catch {
+            return null;
+        }
+    };
+
+    const handleShare = async () => {
+        if (!currentChat?.messages?.length) {
+            setShareStatus('Nothing to share yet.');
+            return;
+        }
+        try {
+            setShareStatus('Creating public link...');
+            const normalizedChat = {
+                id: currentChat.id,
+                title: currentChat.title,
+                messages: currentChat.messages.map((message) => ({
+                    ...message,
+                    gcsUri: extractGcsUriFromMessage(message),
+                })),
+            };
+            const share = await createShare({ chat: normalizedChat, getToken });
+            const shareUrl = `${window.location.origin}/share/${share.shareId}`;
+            await navigator.clipboard.writeText(shareUrl);
+            setShareStatus('Public link copied.');
+            setTimeout(() => setShareStatus(''), 4000);
+        } catch (error) {
+            console.error('Share failed:', error);
+            setShareStatus('Failed to create share link.');
+        }
     };
 
     const hydrateHistoryVideoUrls = async (incomingChats) => {
@@ -379,6 +426,7 @@ function Studio() {
     useEffect(() => {
         const loadHistory = async () => {
             if (!isSignedIn || hasLoadedHistoryRef.current) return;
+            setIsHistoryLoading(true);
             try {
                 await bootstrapUser({ getToken });
                 const data = await fetchHistory({ getToken });
@@ -401,6 +449,8 @@ function Studio() {
                         setHistoryLoadTick((v) => v + 1);
                     }, 1000);
                 }
+            } finally {
+                setIsHistoryLoading(false);
             }
         };
         loadHistory();
@@ -416,12 +466,29 @@ function Studio() {
         if (!isSignedIn) {
             hasLoadedHistoryRef.current = false;
             historyLoadAttemptsRef.current = 0;
+            setIsHistoryLoading(false);
             if (historyRetryTimerRef.current) {
                 clearTimeout(historyRetryTimerRef.current);
                 historyRetryTimerRef.current = null;
             }
         }
     }, [isSignedIn]);
+
+    useEffect(() => {
+        const loadSkills = async () => {
+            if (!isSignedIn) return;
+            try {
+                const data = await fetchSkills({ getToken });
+                if (Array.isArray(data?.skills)) {
+                    setSkills(data.skills);
+                    setSelectedSkillIds(data.skills.filter((skill) => skill.defaultSelected).map((skill) => skill.id));
+                }
+            } catch (error) {
+                console.warn('Failed to load skills:', error);
+            }
+        };
+        loadSkills();
+    }, [isSignedIn, getToken]);
 
     useEffect(() => {
         return () => {
@@ -454,77 +521,57 @@ function Studio() {
 
     return (
         <div className="relative w-full h-screen bg-brand-dark text-white font-sans overflow-hidden flex">
-            {/* Left Sidebar (Always visible in Chat Mode, optional in Canvas?) 
-                Let's keep it visible in Chat Mode, hidden in Canvas Mode to maximize space, 
-                or maybe collapsed. User requested "in canvas mode on the right side...". 
-                For now, only show SidebarLeft in Chat Mode.
-            */}
-            {mode === 'chat' && (
-                <SidebarLeft
-                    chats={chats}
-                    currentChatId={currentChatId}
-                    switchChat={switchChat}
-                    createNewChat={createNewChat}
-                />
-            )}
+            <SidebarLeft
+                chats={chats}
+                currentChatId={currentChatId}
+                switchChat={switchChat}
+                createNewChat={createNewChat}
+            />
 
             {/* Main Content Area */}
             <div className="flex-1 flex flex-col relative h-full overflow-hidden">
-
-                {/* Top Navigation / Mode Switcher */}
-                <div className="absolute top-4 left-0 right-0 z-50 flex justify-center pointer-events-none">
-                    <div className="pointer-events-auto">
-                        <ModeSwitcher mode={mode} setMode={setMode} />
-                    </div>
-                </div>
-
-                {/* Top Right Controls (History/Share/User) - Absolute */}
+                {/* Top Right Controls - Absolute */}
                 <div className="absolute top-4 right-4 z-50 flex gap-2 items-center pointer-events-auto">
-                    {mode === 'chat' && (
-                        <>
-                            <button className="bg-gray-800/80 backdrop-blur-md text-white px-4 py-1.5 rounded-full text-sm font-semibold hover:bg-gray-700 transition-colors">
-                                History
-                            </button>
-                            <button className="bg-white text-black px-4 py-1.5 rounded-full text-sm font-semibold hover:bg-gray-200 transition-colors">
-                                Share
-                            </button>
-                        </>
-                    )}
+                    <button
+                        onClick={handleShare}
+                        className="bg-white text-black px-4 py-1.5 rounded-full text-sm font-semibold hover:bg-gray-200 transition-colors"
+                    >
+                        Share
+                    </button>
                     <div className="ml-2">
                         <UserButton afterSignOutUrl="/" />
                     </div>
                 </div>
-
-                {/* Content based on Mode */}
-                {mode === 'chat' ? (
-                    <>
-                        <div className="flex-1 w-full h-full relative overflow-hidden">
-                            <Canvas
-                                messages={currentChat.messages}
-                                fullScreen={true}
-                                onQuickReply={handleQuickReply}
-                                isGenerating={isGenerating}
-                            />
-                        </div>
-                        {/* Bottom Bar Input */}
-                        <BottomBar
-                            prompt={prompt} setPrompt={setPrompt}
-                            model={model} setModel={setModel}
-                            ratio={ratio} setRatio={setRatio}
-                            duration={duration} setDuration={setDuration}
-                            resolution={resolution} setResolution={setResolution}
-                            watermark={watermark} setWatermark={setWatermark}
-                            isGenerating={isGenerating}
-                            onGenerate={onGenerate}
-                        />
-                    </>
-                ) : (
-                    <CanvasLayout
-                        messages={currentChat.messages}
-                        timeline={timeline}
-                        setTimeline={setTimeline}
-                    />
+                {shareStatus && (
+                    <div className="absolute top-16 right-4 z-50 rounded-md border border-white/15 bg-black/70 px-3 py-2 text-xs text-white">
+                        {shareStatus}
+                    </div>
                 )}
+
+                <div className="flex-1 w-full h-full relative overflow-hidden">
+                    <Canvas
+                        messages={currentChat.messages}
+                        fullScreen={true}
+                        onQuickReply={handleQuickReply}
+                        isGenerating={isGenerating}
+                        isHistoryLoading={isHistoryLoading}
+                    />
+                </div>
+                <BottomBar
+                    prompt={prompt} setPrompt={setPrompt}
+                    model={model} setModel={setModel}
+                    ratio={ratio} setRatio={setRatio}
+                    duration={duration} setDuration={setDuration}
+                    resolution={resolution} setResolution={setResolution}
+                    watermark={watermark} setWatermark={setWatermark}
+                    isGenerating={isGenerating}
+                    onGenerate={onGenerate}
+                    skills={skills}
+                    selectedSkillIds={selectedSkillIds}
+                    setSelectedSkillIds={setSelectedSkillIds}
+                    customSkillPrompt={customSkillPrompt}
+                    setCustomSkillPrompt={setCustomSkillPrompt}
+                />
             </div>
         </div>
     );

@@ -198,6 +198,17 @@ export async function ensureSchema() {
 
       CREATE INDEX IF NOT EXISTS idx_subscription_usage_user_id ON subscription_usage(user_id);
       CREATE INDEX IF NOT EXISTS idx_subscription_usage_period ON subscription_usage(period_start, period_end);
+
+      CREATE TABLE IF NOT EXISTS shared_chats (
+        id TEXT PRIMARY KEY,
+        owner_clerk_user_id TEXT NOT NULL,
+        title TEXT,
+        chat_payload JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_shared_chats_owner_created
+      ON shared_chats(owner_clerk_user_id, created_at DESC);
     `);
 
     await pool.query(
@@ -1002,4 +1013,35 @@ export async function recordGenerationUsage({ clerkUserId, durationSeconds = 0, 
   `,
     [subscription.id, requestId || null]
   );
+}
+
+export async function createSharedChatSnapshot({ shareId, ownerClerkUserId, title, chatPayload }) {
+  if (!shareId || !ownerClerkUserId || !chatPayload) return null;
+  const result = await safeQuery(
+    `
+    INSERT INTO shared_chats (id, owner_clerk_user_id, title, chat_payload)
+    VALUES ($1, $2, $3, $4::jsonb)
+    ON CONFLICT (id) DO UPDATE SET
+      owner_clerk_user_id = EXCLUDED.owner_clerk_user_id,
+      title = EXCLUDED.title,
+      chat_payload = EXCLUDED.chat_payload
+    RETURNING id, title, chat_payload, created_at
+  `,
+    [shareId, ownerClerkUserId, title || 'Shared Story', JSON.stringify(chatPayload)]
+  );
+  return result?.rows?.[0] || null;
+}
+
+export async function getSharedChatSnapshot({ shareId }) {
+  if (!shareId) return null;
+  const result = await safeQuery(
+    `
+    SELECT id, title, chat_payload, created_at
+    FROM shared_chats
+    WHERE id = $1
+    LIMIT 1
+  `,
+    [shareId]
+  );
+  return result?.rows?.[0] || null;
 }

@@ -6,8 +6,16 @@ import fetch from 'node-fetch';
 // Configure Genkit with Vertex AI plugin
 // We use gemini-1.5-flash for reasoning steps if 2.0 isn't stable or exported yet.
 // If gemini20FlashExp isn't exported, we'll try string ID.
+const configuredProjectId = process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT;
+const configuredLocation = process.env.GCP_LOCATION || 'us-central1';
+
 const ai = genkit({
-    plugins: [vertexAI({ location: process.env.GCP_LOCATION || 'us-central1' })],
+    plugins: [
+        vertexAI({
+            projectId: configuredProjectId,
+            location: configuredLocation,
+        }),
+    ],
 });
 
 const DEPRECATED_MODEL_MAP = {
@@ -131,6 +139,7 @@ export const generateVideoFlow = ai.defineFlow(
 
             // Context/Config
             memoryContext: z.string().optional(),
+            skillContext: z.string().optional(),
             model: z.string().optional(),
             ratio: z.string().optional(),
             durationSeconds: z.number().optional(),
@@ -166,6 +175,7 @@ export const generateVideoFlow = ai.defineFlow(
             previewOnly = false,
             refinedPrompt,
             memoryContext = '',
+            skillContext = '',
             model,
             ratio = '16:9',
             durationSeconds = 4,
@@ -224,6 +234,8 @@ export const generateVideoFlow = ai.defineFlow(
         Request: "${prompt}"
         Prior Conversation Context:
         ${memoryContext || 'None'}
+        Skill Guidance:
+        ${skillContext || 'None'}
         
         Output only the word "business" or "creative".`,
             });
@@ -239,6 +251,8 @@ export const generateVideoFlow = ai.defineFlow(
 User request: "${prompt}"
 Prior Conversation Context:
 ${memoryContext || 'None'}
+Skill Guidance:
+${skillContext || 'None'}
 
 Return strict JSON only:
 {
@@ -280,6 +294,8 @@ Rules:
                     prompt: `You are a marketing strategist. The user wants a video for: "${prompt}".
           Prior Conversation Context:
           ${memoryContext || 'None'}
+          Skill Guidance:
+          ${skillContext || 'None'}
           Grounded Sources (if available):
           ${groundingContext || 'None'}
           Search your knowledge base for successful competitor video ads or industry standards for this specific niche.
@@ -292,6 +308,8 @@ Rules:
                     prompt: `You are a film director. The user wants a creative video for: "${prompt}".
           Prior Conversation Context:
           ${memoryContext || 'None'}
+          Skill Guidance:
+          ${skillContext || 'None'}
           Suggest 3 distinct artistic styles or visual approaches (e.g., Cinematic, Claymation, Anime) that would suit this concept.
           Output a concise bullet list.`,
                 });
@@ -304,6 +322,8 @@ Rules:
                 prompt: `You are a Creative Director. You are helping a user create a video for: "${prompt}".
         Prior Conversation Context:
         ${memoryContext || 'None'}
+        Skill Guidance:
+        ${skillContext || 'None'}
         Grounded Sources:
         ${groundingContext || 'None'}
         
@@ -350,6 +370,8 @@ Rules:
       User's Refinement/Answer: "${userResponse}"
       Context/Plan: "${previousPlan || ''}"
       Prior Conversation Context: "${memoryContext || 'None'}"
+      Skill Guidance:
+      ${skillContext || 'None'}
       
       Write a highly detailed, cinematic prompt for Veo 3.1. 
       Include details about lighting, camera movement (pan, tilt, zoom), style, texture, and mood.
@@ -386,6 +408,7 @@ Rules:
 
         // Get Access Token
         const auth = new GoogleAuth({
+            projectId: finalProjectId,
             scopes: ['https://www.googleapis.com/auth/cloud-platform'],
         });
         const client = await auth.getClient();

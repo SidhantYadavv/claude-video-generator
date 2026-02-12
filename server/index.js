@@ -1,15 +1,20 @@
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
-import { clerkMiddleware, clerkClient, requireAuth, getAuth } from '@clerk/express';
-import { GoogleAuth } from 'google-auth-library';
+import { clerkMiddleware, clerkClient, getAuth } from '@clerk/express';
 import { Storage } from '@google-cloud/storage';
+import { randomUUID } from 'crypto';
+import { promises as fs } from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import {
   addAgentMemoryEntry,
   checkGenerateAllowed,
+  createSharedChatSnapshot,
   createGenerateRequest,
   ensureSchema,
   getAllAgentMemory,
+  getSharedChatSnapshot,
   getRecentAgentMemory,
   getSuccessfulVideoRequests,
   markGenerateFailure,
@@ -22,6 +27,9 @@ const app = express();
 const port = process.env.PORT || 8787;
 const clientOrigin = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 app.set('trust proxy', true);
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const skillsDirectory = path.resolve(__dirname, '../skills');
 
 app.use(
   cors({
@@ -36,7 +44,9 @@ app.get('/health', (_req, res) => {
   res.json({ ok: true });
 });
 
-const storage = new Storage();
+const storage = new Storage({
+  projectId: process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT,
+});
 const defaultBlockedCountryCodes = ['RU', 'BY', 'KP', 'IR', 'SY', 'CU', 'SD'];
 const configuredBlockedCountries = String(process.env.BLOCKED_COUNTRY_CODES || '')
   .split(',')
@@ -55,6 +65,48 @@ const parseGcsUri = (videoUri) => {
   const match = videoUri.match(/^gs:\/\/([^/]+)\/(.+)$/);
   if (!match) return null;
   return { bucketName: match[1], objectPath: match[2] };
+};
+
+const buildApiBaseUrl = (req) => {
+  const forwardedProto = String(req.get('x-forwarded-proto') || '').split(',')[0].trim();
+  const resolvedProto = forwardedProto || req.protocol || 'https';
+  return `${resolvedProto}://${req.get('host')}`;
+};
+
+const resolveMessageGcsUri = (message = {}) => {
+  const direct = String(message?.gcsUri || message?.videoSourceUri || '');
+  if (direct.startsWith('gs://')) return direct;
+  const rawUrl = String(message?.videoUrl || '');
+  if (!rawUrl) return null;
+  if (rawUrl.startsWith('gs://')) return rawUrl;
+  try {
+    const parsed = new URL(rawUrl, 'http://local');
+    const gcsUri = parsed.searchParams.get('gcsUri');
+    return gcsUri && gcsUri.startsWith('gs://') ? gcsUri : null;
+  } catch {
+    return null;
+  }
+};
+
+const readSkillFiles = async () => {
+  try {
+    const entries = await fs.readdir(skillsDirectory, { withFileTypes: true });
+    const skills = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+      const fullPath = path.join(skillsDirectory, entry.name);
+      const content = await fs.readFile(fullPath, 'utf8');
+      skills.push({
+        id: entry.name,
+        label: entry.name.replace(/\.md$/i, '').replace(/[-_]/g, ' '),
+        defaultSelected: entry.name.toLowerCase() === 'default.md',
+        content,
+      });
+    }
+    return skills.sort((a, b) => a.label.localeCompare(b.label));
+  } catch {
+    return [];
+  }
 };
 
 const syncAuthenticatedUser = async (userId) => {
@@ -157,9 +209,7 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
       });
     }
 
-    const forwardedProto = String(req.get('x-forwarded-proto') || '').split(',')[0].trim();
-    const resolvedProto = forwardedProto || req.protocol || 'https';
-    const apiBaseUrl = `${resolvedProto}://${req.get('host')}`;
+    const apiBaseUrl = buildApiBaseUrl(req);
     for (const video of videoRequests) {
       const parsed = parseGcsUri(video.video_uri);
       const resolvedVideoUrl = parsed
@@ -171,6 +221,7 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
         createdAt: video.created_at,
         prompt: video.user_response || video.prompt || 'Generated video',
         videoUrl: resolvedVideoUrl,
+        videoSourceUri: video.video_uri,
       });
     }
 
@@ -236,6 +287,7 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
           type: 'video',
           prompt: event.prompt,
           videoUrl: event.videoUrl,
+          videoSourceUri: event.videoSourceUri,
           isGenerating: false,
           timestamp: ts,
         });
@@ -268,6 +320,137 @@ app.post('/api/bootstrap', requireApiAuth, async (req, res) => {
   }
 });
 
+app.get('/api/skills', requireApiAuth, async (_req, res) => {
+  try {
+    const skills = await readSkillFiles();
+    res.json({
+      skills: skills.map((skill) => ({
+        id: skill.id,
+        label: skill.label,
+        defaultSelected: skill.defaultSelected,
+      })),
+    });
+  } catch (error) {
+    console.error('Skills Error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to load skills');
+  }
+});
+
+app.post('/api/share', requireApiAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+
+    const incomingChat = req.body?.chat;
+    if (!incomingChat || !Array.isArray(incomingChat.messages)) {
+      res.status(400).send('Missing chat payload.');
+      return;
+    }
+
+    const messages = incomingChat.messages.map((message, index) => {
+      const gcsUri = resolveMessageGcsUri(message);
+      const normalized = {
+        id: message?.id || `m-${index}`,
+        type: message?.type || 'video',
+        prompt: message?.prompt || '',
+        text: message?.text || '',
+        timestamp: message?.timestamp || '',
+        ratio: message?.ratio || '16:9',
+      };
+      if (gcsUri) normalized.gcsUri = gcsUri;
+      return normalized;
+    });
+
+    const chatPayload = {
+      id: incomingChat.id || 'shared',
+      title: incomingChat.title || 'Shared Story',
+      messages,
+    };
+
+    const shareId = randomUUID();
+    const created = await createSharedChatSnapshot({
+      shareId,
+      ownerClerkUserId: userId,
+      title: chatPayload.title,
+      chatPayload,
+    });
+    if (!created) {
+      throw new Error('Unable to persist shared chat snapshot');
+    }
+
+    res.json({ shareId });
+  } catch (error) {
+    console.error('Share Create Error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to create share link');
+  }
+});
+
+app.get('/api/share/:shareId', async (req, res) => {
+  try {
+    const shareId = String(req.params.shareId || '');
+    const share = await getSharedChatSnapshot({ shareId });
+    if (!share) {
+      res.status(404).send('Share not found.');
+      return;
+    }
+
+    const apiBaseUrl = buildApiBaseUrl(req);
+    const payload = share.chat_payload || {};
+    const messages = Array.isArray(payload.messages) ? payload.messages : [];
+    const resolvedMessages = messages.map((message, index) => {
+      if (!message?.gcsUri) return message;
+      return {
+        ...message,
+        videoUrl: `${apiBaseUrl}/api/public-video-file?shareId=${encodeURIComponent(shareId)}&index=${index}`,
+      };
+    });
+
+    res.json({
+      chat: {
+        id: payload.id || shareId,
+        title: payload.title || share.title || 'Shared Story',
+        messages: resolvedMessages,
+      },
+    });
+  } catch (error) {
+    console.error('Share Read Error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to load shared chat');
+  }
+});
+
+app.get('/api/public-video-file', async (req, res) => {
+  try {
+    const shareId = String(req.query.shareId || '');
+    const index = Number(req.query.index);
+    if (!shareId || Number.isNaN(index)) {
+      res.status(400).send('Missing shareId or index');
+      return;
+    }
+
+    const share = await getSharedChatSnapshot({ shareId });
+    const messages = Array.isArray(share?.chat_payload?.messages) ? share.chat_payload.messages : [];
+    const message = messages[index];
+    const gcsUri = resolveMessageGcsUri(message);
+    const parsed = parseGcsUri(gcsUri || '');
+    if (!parsed) {
+      res.status(404).send('Video not found');
+      return;
+    }
+
+    const file = storage.bucket(parsed.bucketName).file(parsed.objectPath);
+    const [fileMetadata] = await file.getMetadata();
+    res.setHeader('Content-Type', fileMetadata.contentType || 'video/mp4');
+    res.setHeader('Content-Length', String(fileMetadata.size));
+    file.createReadStream().pipe(res);
+  } catch (error) {
+    console.error('Public video stream error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to stream video');
+  }
+});
+
 app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req, res) => {
   const {
     prompt,
@@ -281,6 +464,8 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
     resolution,
     promptEnhancement,
     watermark,
+    skillIds,
+    customSkillPrompt,
     conversationId = 'default',
   } =
     req.body ?? {};
@@ -362,6 +547,16 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       .join('\n')
       .slice(0, 3000);
 
+    const availableSkills = await readSkillFiles();
+    const selectedSkillIdSet = new Set(Array.isArray(skillIds) ? skillIds.map((item) => String(item)) : []);
+    const selectedSkillContent = availableSkills
+      .filter((skill) => selectedSkillIdSet.has(skill.id))
+      .map((skill) => `# ${skill.label}\n${skill.content}`)
+      .join('\n\n');
+    const combinedSkillContext = [selectedSkillContent, String(customSkillPrompt || '').trim()]
+      .filter(Boolean)
+      .join('\n\n');
+
     const flowRunResult = await generateVideoFlow.run({
       prompt,
       userResponse, // Pass user answer if available (Phase 2)
@@ -375,6 +570,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       resolution,
       promptEnhancement,
       watermark,
+      skillContext: combinedSkillContext,
       outputStorageUri,
       projectId,
       location,
@@ -459,43 +655,31 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         });
       }
 
+      if (result.videoUri) {
+        const apiBaseUrl = buildApiBaseUrl(req);
+        const parsed = parseGcsUri(result.videoUri);
+        const resolvedVideoUrl = parsed
+          ? `${apiBaseUrl}/api/video-file?gcsUri=${encodeURIComponent(result.videoUri)}`
+          : result.videoUri;
+        res.json({
+          type: 'video',
+          videoUrl: resolvedVideoUrl,
+          videoSourceUri: result.videoUri,
+          title: result?.metadata?.title || 'Generated Video',
+          description: result?.metadata?.description || '',
+          generatedText: {
+            title: result?.metadata?.title || 'Generated Video',
+            description: result?.metadata?.description || '',
+          },
+        });
+        return;
+      }
+
       if (result.videoBytes) {
         const buffer = Buffer.from(result.videoBytes, 'base64');
         res.setHeader('Content-Type', result.mimeType || 'video/mp4');
         res.setHeader('Content-Length', String(buffer.byteLength));
         res.send(buffer);
-      } else if (result.videoUri) {
-        // Handle GCS URI download (same logic as before)
-        // ... (copy GCS download logic if needed, or assume frontend handles URI)
-        // But existing frontend expects bytes or stream.
-        // Let's reuse the GCS download logic from previous file content.
-        // Since replacing a block, I should output the GCS logic here too if it was in the block.
-        // However, replace_file_content replaces a specific block. I need to be careful.
-        // The previous code had GCS logic at lines 214+.
-        // I'll return result.videoUri to frontend if we want frontend to download, 
-        // BUT current frontend expects binary video data for `response.blob()`.
-        // So I MUST stream it if it's a URI.
-
-        // Re-using existing GCS logic...
-        // Since I cannot call functions inside replace_file_content tool arguments easily without pasting code:
-        // I will just implement the stream logic here or rely on result.videoBytes if key is not set.
-        // If result.videoUri is set, I need to fetch it.
-
-        if (result.videoUri.startsWith('gs://')) {
-          // ... GCS logic ...
-          const match = result.videoUri.match(/^gs:\/\/([^/]+)\/(.+)$/);
-          if (!match) throw new Error(`Invalid GCS URI: ${result.videoUri}`);
-          const [, bucketName, objectPath] = match;
-          const storage = new Storage();
-          const file = storage.bucket(bucketName).file(objectPath);
-          const [fileMetadata] = await file.getMetadata();
-
-          res.setHeader('Content-Type', fileMetadata.contentType || 'video/mp4');
-          res.setHeader('Content-Length', String(fileMetadata.size));
-
-          file.createReadStream().pipe(res);
-          return;
-        }
       }
       return;
     }

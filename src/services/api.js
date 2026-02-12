@@ -25,6 +25,8 @@ export const generateVideo = async ({
     resolution,
     promptEnhancement,
     watermark,
+    skillIds,
+    customSkillPrompt,
     getToken,
 }) => {
     const apiBase = import.meta.env.VITE_API_BASE_URL || '';
@@ -53,6 +55,8 @@ export const generateVideo = async ({
                 resolution,
                 promptEnhancement,
                 watermark,
+                skillIds,
+                customSkillPrompt,
             }),
         });
 
@@ -82,6 +86,66 @@ export const generateVideo = async ({
         console.error('Error generating video:', error);
         throw error;
     }
+};
+
+export const fetchSkills = async ({ getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+
+    const response = await fetch(`${apiBase}/api/skills`, {
+        method: 'GET',
+        headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+    });
+
+    if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(errorText || 'Failed to load skills');
+    }
+
+    return response.json();
+};
+
+export const createShare = async ({ chat, getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+
+    const response = await fetch(`${apiBase}/api/share`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ chat }),
+    });
+
+    if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(errorText || 'Failed to create share link');
+    }
+
+    return response.json();
+};
+
+export const fetchSharedChat = async (shareId) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const response = await fetch(`${apiBase}/api/share/${encodeURIComponent(shareId)}`, {
+        method: 'GET',
+    });
+
+    if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(errorText || 'Failed to load shared chat');
+    }
+
+    return response.json();
 };
 
 export const fetchHistory = async ({ getToken }) => {

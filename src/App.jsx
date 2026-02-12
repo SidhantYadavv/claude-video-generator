@@ -1,13 +1,26 @@
 import React from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
-import { SignIn, SignUp, SignedIn, SignedOut, RedirectToSignIn } from '@clerk/clerk-react';
+import { SignIn, SignUp, SignedIn, SignedOut } from '@clerk/clerk-react';
 import LandingPage from './components/LandingPage';
 import Studio from './components/Studio';
+import SharedChatPage from './components/SharedChatPage';
 
 function App() {
   return (
     <Routes>
-      <Route path="/" element={<LandingPage />} />
+      <Route
+        path="/"
+        element={
+          <>
+            <SignedIn>
+              <Navigate to="/create" replace />
+            </SignedIn>
+            <SignedOut>
+              <LandingPage />
+            </SignedOut>
+          </>
+        }
+      />
 
       {/* Protected Studio Route */}
       <Route
@@ -23,6 +36,8 @@ function App() {
           </>
         }
       />
+
+      <Route path="/share/:shareId" element={<SharedChatPage />} />
 
       {/* Auth Routes */}
       <Route

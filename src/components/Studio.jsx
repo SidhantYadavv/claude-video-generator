@@ -77,7 +77,7 @@ function Studio() {
     const [stitchTransition, setStitchTransition] = useState('cut');
     const [voiceoverMap, setVoiceoverMap] = useState('');
     const [intentHint, setIntentHint] = useState('auto');
-    const { getToken, isSignedIn } = useAuth();
+    const { getToken, isSignedIn, isLoaded } = useAuth();
     const { openSignIn } = useClerk();
 
     const location = useLocation();
@@ -408,7 +408,7 @@ function Studio() {
                 const basePrompt = refinedPromptText || activePlan.originalPrompt;
 
                 if (shotDurations.length === 1) {
-                const result = await generateVideo({
+                    const result = await generateVideo({
                         prompt: activePlan.originalPrompt,
                         userResponse: inputPrompt,
                         previousPlan: activePlan.content,
@@ -425,39 +425,39 @@ function Studio() {
                         intentHint,
                         referenceImageUri: referenceImage?.gcsUri,
                         referenceImageMimeType: referenceImage?.mimeType,
-                    getToken,
-                });
-                if (result?.type === 'plan') {
-                    setChats(prev => prev.map(chat => {
-                        if (chat.id !== currentChatId) return chat;
-                        const filtered = chat.messages.filter((msg) => msg.id !== loadingMsgId);
-                        filtered.push({
-                            id: Date.now() + 3,
-                            type: 'agent_plan',
-                            text: [
-                                result.plan ? `**Plan**: ${result.plan}` : null,
-                                result.question
-                                    ? `**Question**: ${result.question}${Array.isArray(result.questionItems) && result.questionItems.length > 0 ? `\n${result.questionItems.map((item) => `- ${item}`).join('\n')}` : ''}`
-                                    : null,
-                                result.researchNote ? `**Research**: ${result.researchNote}` : null,
-                            ].filter(Boolean).join('\n\n') || result.content,
-                            thinkingLine: result.thinking || '',
-                            useCase: result.useCase || '',
-                            intentFamily: result.intentFamily || '',
-                            missingFields: Array.isArray(result.missingFields) ? result.missingFields : [],
-                            timestamp: toTimestamp(),
-                        });
-                        return { ...chat, messages: filtered };
-                    }));
-                    setActivePlan({ originalPrompt: activePlan.originalPrompt, content: result.content || activePlan.content });
-                    setQuickChips(
-                        Array.isArray(result.chips) && result.chips.length > 0
-                            ? result.chips.slice(0, 3)
-                            : ['Option A', 'Option B', 'Just generate']
-                    );
-                    return;
-                }
-                const playableVideoUrl = await resolvePlayableVideoUrl(result.videoUrl);
+                        getToken,
+                    });
+                    if (result?.type === 'plan') {
+                        setChats(prev => prev.map(chat => {
+                            if (chat.id !== currentChatId) return chat;
+                            const filtered = chat.messages.filter((msg) => msg.id !== loadingMsgId);
+                            filtered.push({
+                                id: Date.now() + 3,
+                                type: 'agent_plan',
+                                text: [
+                                    result.plan ? `**Plan**: ${result.plan}` : null,
+                                    result.question
+                                        ? `**Question**: ${result.question}${Array.isArray(result.questionItems) && result.questionItems.length > 0 ? `\n${result.questionItems.map((item) => `- ${item}`).join('\n')}` : ''}`
+                                        : null,
+                                    result.researchNote ? `**Research**: ${result.researchNote}` : null,
+                                ].filter(Boolean).join('\n\n') || result.content,
+                                thinkingLine: result.thinking || '',
+                                useCase: result.useCase || '',
+                                intentFamily: result.intentFamily || '',
+                                missingFields: Array.isArray(result.missingFields) ? result.missingFields : [],
+                                timestamp: toTimestamp(),
+                            });
+                            return { ...chat, messages: filtered };
+                        }));
+                        setActivePlan({ originalPrompt: activePlan.originalPrompt, content: result.content || activePlan.content });
+                        setQuickChips(
+                            Array.isArray(result.chips) && result.chips.length > 0
+                                ? result.chips.slice(0, 3)
+                                : ['Option A', 'Option B', 'Just generate']
+                        );
+                        return;
+                    }
+                    const playableVideoUrl = await resolvePlayableVideoUrl(result.videoUrl);
 
                     // Update Loading Msg with Video Result
                     setChats(prev => prev.map(chat => {
@@ -1428,23 +1428,25 @@ function Studio() {
 
     // Effect to handle prompt from Location State or Query Params
     useEffect(() => {
+        // Wait for auth to load and history to bootstrap
+        if (!isLoaded || !isSignedIn || isHistoryLoading || !hasLoadedHistoryRef.current) return;
+        if (hasAutoGeneratedRef.current) return;
+
         const paramPrompt = searchParams.get('prompt');
-        if (paramPrompt && isSignedIn) {
-            const alreadyExists = (currentChat?.messages || []).some((m) => m.prompt === paramPrompt);
-            if (!alreadyExists && !activePlan) { // Only auto-generate if not in active conversation
-                onGenerate(paramPrompt);
-            }
+        if (paramPrompt) {
+            hasAutoGeneratedRef.current = true;
+            onGenerate(paramPrompt);
             setSearchParams({}, { replace: true });
             return;
         }
 
-        if (location.state?.prompt && isSignedIn && !hasAutoGeneratedRef.current) {
+        if (location.state?.prompt) {
             hasAutoGeneratedRef.current = true;
             const initialPrompt = location.state.prompt;
             onGenerate(initialPrompt);
             window.history.replaceState({}, document.title);
         }
-    }, [location.state, searchParams, currentChat?.messages, isSignedIn, activePlan]);
+    }, [isLoaded, isSignedIn, isHistoryLoading, location.state, searchParams]);
 
     return (
         <div className="relative w-full h-screen bg-brand-dark text-white font-sans overflow-hidden flex">

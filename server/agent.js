@@ -10,7 +10,7 @@ const configuredLocation = process.env.GCP_LOCATION || 'us-central1';
 const ai = genkit({
     plugins: [
         vertexAI({
-            projectId: configuredProjectId,
+            projectId: process.env.GCP_PROJECT_ID,
             location: configuredLocation,
         }),
     ],

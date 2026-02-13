@@ -14,16 +14,7 @@ function App() {
     <Routes>
       <Route
         path="/"
-        element={
-          <>
-            <SignedIn>
-              <Navigate to="/create" replace />
-            </SignedIn>
-            <SignedOut>
-              <LandingPage />
-            </SignedOut>
-          </>
-        }
+        element={<LandingPage />}
       />
 
       {/* Protected Studio Route */}

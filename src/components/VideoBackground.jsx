@@ -9,34 +9,49 @@ const VideoBackground = () => {
     // Since direct stock video URLs are hard to guarantee stability for without hosting,
     // I will use a mix of some known samples or stick to the user's request with a note.
     const videos = [
-        "/flower.mp4",     // Flower blooming (clean, no text)
+        "/background.mp4",
+        "/video-1770907138135.mp4",
+        "/video-1770907338524.mp4",
     ];
 
-    const videoRefs = useRef([]);
+    const videoRef = useRef(null);
 
+    // Play next video when current one ends, looping back to the start
+    const handleVideoEnd = () => {
+        setCurrentVideoIndex(prev => (prev + 1) % videos.length);
+    };
+
+    // Skip problematic videos to avoid blank screen
+    const handleVideoError = (e) => {
+        console.error("Video playback failed for:", videos[currentVideoIndex], e);
+        // Automatically skip to next
+        handleVideoEnd();
+    };
+
+    // Ensure video loads and plays when source changes
     useEffect(() => {
-        const interval = setInterval(() => {
-            setCurrentVideoIndex((prev) => (prev + 1) % videos.length);
-        }, 10000); // Switch every 10 seconds for cinematic pacing
-
-        return () => clearInterval(interval);
-    }, [videos.length]);
+        if (videoRef.current) {
+            videoRef.current.load();
+            videoRef.current.play().catch(err => {
+                console.log("Playback interaction required or interrupted:", err);
+            });
+        }
+    }, [currentVideoIndex]);
 
     return (
         <div className="absolute inset-0 z-0 overflow-hidden bg-black">
-            {videos.map((src, index) => (
+            {videos[currentVideoIndex] && (
                 <video
-                    key={src}
-                    ref={el => videoRefs.current[index] = el}
-                    src={src}
+                    ref={videoRef}
+                    src={videos[currentVideoIndex]}
                     autoPlay
                     muted
-                    loop
                     playsInline
-                    className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-1000 ease-in-out ${index === currentVideoIndex ? 'opacity-50' : 'opacity-0'
-                        }`}
+                    onEnded={handleVideoEnd}
+                    onError={handleVideoError}
+                    className="absolute inset-0 w-full h-full object-cover transition-opacity duration-1000 ease-in-out opacity-50"
                 />
-            ))}
+            )}
             <div className="absolute inset-0 bg-gradient-to-t from-black via-black/40 to-transparent" />
         </div>
     );

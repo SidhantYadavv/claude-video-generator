@@ -274,6 +274,64 @@ export const fetchSubscriptionStatus = async ({ getToken }) => {
     return response.json();
 };
 
+export const fetchPlans = async ({ getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+    const response = await fetch(`${apiBase}/api/plans`, {
+        method: 'GET',
+        headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+    });
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to load plans');
+    }
+    return response.json();
+};
+
+export const createCheckoutSession = async ({ planCode, successUrl, cancelUrl, getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+    const response = await fetch(`${apiBase}/api/billing/checkout-session`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ planCode, successUrl, cancelUrl }),
+    });
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to create checkout session');
+    }
+    return response.json();
+};
+
+export const createPortalSession = async ({ returnUrl, getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+    const response = await fetch(`${apiBase}/api/billing/portal-session`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ returnUrl }),
+    });
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to create portal session');
+    }
+    return response.json();
+};
+
 export const stitchVideos = async ({ videoUris, transition = 'cut', getToken }) => {
     const apiBase = import.meta.env.VITE_API_BASE_URL || '';
     const token = await getAuthTokenWithRetry(getToken);

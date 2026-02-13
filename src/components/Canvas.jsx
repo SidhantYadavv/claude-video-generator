@@ -56,16 +56,21 @@ const errorCategoryHelp = {
 
 const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = false, onRateVideo, onVideoAction, onCreateVariant, onRegenerateShot }) => {
     const scrollRef = useRef(null);
+    const hasInitialScrollRef = useRef(false);
 
-    // Auto-scroll to bottom of messages
+    // Ensure first paint lands at the latest message; later updates can animate.
     useEffect(() => {
-        if (scrollRef.current) {
+        if (isHistoryLoading || !scrollRef.current || messages.length === 0) return;
+        const behavior = hasInitialScrollRef.current ? 'smooth' : 'auto';
+        const scrollToBottom = () => {
             scrollRef.current.scrollTo({
                 top: scrollRef.current.scrollHeight,
-                behavior: 'smooth'
+                behavior
             });
-        }
-    }, [messages.length]);
+            hasInitialScrollRef.current = true;
+        };
+        requestAnimationFrame(() => requestAnimationFrame(scrollToBottom));
+    }, [messages.length, isHistoryLoading]);
 
     if (isHistoryLoading) {
         return (

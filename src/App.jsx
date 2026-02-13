@@ -4,6 +4,10 @@ import { SignIn, SignUp, SignedIn, SignedOut } from '@clerk/clerk-react';
 import LandingPage from './components/LandingPage';
 import Studio from './components/Studio';
 import SharedChatPage from './components/SharedChatPage';
+import BillingPage from './components/BillingPage';
+import PricingPage from './components/PricingPage';
+import TermsPage from './components/TermsPage';
+import PrivacyPage from './components/PrivacyPage';
 
 function App() {
   return (
@@ -38,6 +42,23 @@ function App() {
       />
 
       <Route path="/share/:shareId" element={<SharedChatPage />} />
+      <Route path="/pricing" element={<PricingPage />} />
+      <Route path="/terms" element={<TermsPage />} />
+      <Route path="/privacy" element={<PrivacyPage />} />
+
+      <Route
+        path="/billing"
+        element={
+          <>
+            <SignedIn>
+              <BillingPage />
+            </SignedIn>
+            <SignedOut>
+              <Navigate to="/sign-in" replace />
+            </SignedOut>
+          </>
+        }
+      />
 
       {/* Auth Routes */}
       <Route

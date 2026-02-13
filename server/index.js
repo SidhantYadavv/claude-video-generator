@@ -9,6 +9,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import os from 'os';
 import { spawn } from 'child_process';
+import Stripe from 'stripe';
 import {
   addAgentMemoryEntry,
   checkGenerateAllowed,
@@ -16,15 +17,23 @@ import {
   createGenerateRequest,
   ensureSchema,
   getAllAgentMemory,
+  getPlanByCode,
+  getPlanCatalog,
   getSharedChatSnapshot,
+  getUserByClerkId,
+  getUserByEmail,
+  getUserByStripeCustomerId,
   getSubscriptionStatus,
   getTopRatedGeneratePatterns,
   getRecentAgentMemory,
   getSuccessfulVideoRequests,
+  markStripeWebhookEventProcessed,
   markGenerateFailure,
   markGenerateSuccess,
   rateGenerateRequest,
   recordGenerationUsage,
+  setUserStripeCustomerId,
+  upsertStripeSubscription,
   upsertUser,
 } from './db.js';
 
@@ -42,11 +51,104 @@ app.use(
     credentials: true,
   })
 );
-app.use(express.json({ limit: '12mb' }));
+const jsonParser = express.json({ limit: '12mb' });
+app.use((req, res, next) => {
+  if (req.path === '/api/stripe/webhook') {
+    next();
+    return;
+  }
+  jsonParser(req, res, next);
+});
 app.use(clerkMiddleware());
 
 app.get('/health', (_req, res) => {
   res.json({ ok: true });
+});
+
+app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
+  if (!isStripeReady() || !stripeWebhookSecret) {
+    res.status(500).send(stripeConfigError || 'Stripe webhook is not configured.');
+    return;
+  }
+
+  const signature = req.headers['stripe-signature'];
+  if (!signature) {
+    res.status(400).send('Missing Stripe signature header');
+    return;
+  }
+
+  let event;
+  try {
+    event = stripe.webhooks.constructEvent(req.body, signature, stripeWebhookSecret);
+  } catch (error) {
+    res.status(400).send(`Webhook signature verification failed: ${error.message}`);
+    return;
+  }
+
+  const acceptedEventTypes = new Set([
+    'checkout.session.completed',
+    'customer.subscription.created',
+    'customer.subscription.updated',
+    'customer.subscription.deleted',
+  ]);
+  if (!acceptedEventTypes.has(event.type)) {
+    res.json({ received: true, ignored: true });
+    return;
+  }
+
+  const recorded = await markStripeWebhookEventProcessed({
+    eventId: event.id,
+    eventType: event.type,
+    payload: event.data?.object || {},
+  });
+  if (!recorded) {
+    res.json({ received: true, duplicate: true });
+    return;
+  }
+
+  try {
+    if (event.type === 'checkout.session.completed') {
+      const session = event.data.object;
+      const fallbackClerkUserId =
+        String(session.metadata?.clerk_user_id || '').trim() || String(session.client_reference_id || '').trim();
+      const stripeCustomerId = String(session.customer || '');
+      if (fallbackClerkUserId && stripeCustomerId) {
+        await setUserStripeCustomerId({
+          clerkUserId: fallbackClerkUserId,
+          stripeCustomerId,
+        });
+      }
+      const stripeSubscriptionId = String(session.subscription || '');
+      if (stripeSubscriptionId) {
+        const subscription = await stripe.subscriptions.retrieve(stripeSubscriptionId, {
+          expand: ['items.data.price'],
+        });
+        await syncStripeSubscriptionObject({
+          subscriptionObject: subscription,
+          eventId: event.id,
+          eventType: event.type,
+          fallbackClerkUserId,
+        });
+      }
+    } else if (
+      event.type === 'customer.subscription.created' ||
+      event.type === 'customer.subscription.updated' ||
+      event.type === 'customer.subscription.deleted'
+    ) {
+      const subscription = event.data.object;
+      await syncStripeSubscriptionObject({
+        subscriptionObject: subscription,
+        eventId: event.id,
+        eventType: event.type,
+      });
+    }
+  } catch (error) {
+    console.error('Stripe webhook handler error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to process Stripe webhook');
+    return;
+  }
+
+  res.json({ received: true });
 });
 
 
@@ -62,6 +164,19 @@ const blockedCountryCodes = new Set(
   configuredBlockedCountries.length > 0 ? configuredBlockedCountries : defaultBlockedCountryCodes
 );
 const geoBlockEnabled = String(process.env.GEO_BLOCK_ENABLED || 'true') !== 'false';
+const stripeSecretKey = String(process.env.STRIPE_SECRET_KEY || '').trim();
+const stripeWebhookSecret = String(process.env.STRIPE_WEBHOOK_SECRET || '').trim();
+const hasValidStripeSecretKey = /^sk_(test|live)_/.test(stripeSecretKey);
+const stripe = hasValidStripeSecretKey
+  ? new Stripe(stripeSecretKey, {
+      apiVersion: '2024-06-20',
+    })
+  : null;
+const stripeConfigError = !stripeSecretKey
+  ? 'Stripe is not configured on server'
+  : hasValidStripeSecretKey
+    ? ''
+    : 'Invalid STRIPE_SECRET_KEY format. Expected sk_test_... or sk_live_...';
 
 const formatTimestamp = (value) =>
   new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -176,6 +291,20 @@ const resolveMessageGcsUri = (message = {}) => {
   }
 };
 
+const isStripeReady = () => Boolean(stripe && hasValidStripeSecretKey);
+
+const resolveStripeCheckoutUrls = (req) => {
+  const base = buildApiBaseUrl(req).replace(/\/$/, '');
+  const defaultSuccess = `${clientOrigin.replace(/\/$/, '')}/billing?status=success`;
+  const defaultCancel = `${clientOrigin.replace(/\/$/, '')}/billing?status=cancel`;
+  const requestSuccessUrl = String(req.body?.successUrl || '').trim();
+  const requestCancelUrl = String(req.body?.cancelUrl || '').trim();
+  return {
+    successUrl: requestSuccessUrl || process.env.STRIPE_SUCCESS_URL || defaultSuccess || `${base}/billing?status=success`,
+    cancelUrl: requestCancelUrl || process.env.STRIPE_CANCEL_URL || defaultCancel || `${base}/billing?status=cancel`,
+  };
+};
+
 const categorizeGenerationError = (error) => {
   const message = error instanceof Error ? error.message : String(error || '');
   const normalized = message.toLowerCase();
@@ -195,6 +324,132 @@ const categorizeGenerationError = (error) => {
     return { category: 'validation', retryable: false };
   }
   return { category: 'unknown', retryable: true };
+};
+
+const estimateGenerationCredits = ({
+  durationSeconds = 8,
+  model = '',
+  resolution = '720p',
+  ratio = '16:9',
+}) => {
+  const seconds = Math.max(4, Math.min(30, Number(durationSeconds || 8)));
+  const modelValue = String(model || '').trim();
+  const resolutionValue = String(resolution || '720p').trim().toLowerCase();
+  const ratioValue = String(ratio || '16:9').trim();
+
+  const modelMultiplier = modelValue === 'veo-3.1-generate-001' ? 1.65 : 1;
+  const resolutionMultiplier = resolutionValue === '1080p' ? 1.4 : 1;
+  const ratioMultiplier = ratioValue === '9:16' ? 1.05 : 1;
+  const basePerSecond = 10;
+
+  return Math.max(
+    1,
+    Math.ceil(seconds * basePerSecond * modelMultiplier * resolutionMultiplier * ratioMultiplier)
+  );
+};
+
+const resolveStripeCustomerEmail = async (customerId) => {
+  if (!stripe || !customerId) return null;
+  try {
+    const customer = await stripe.customers.retrieve(customerId);
+    if (customer && !customer.deleted) {
+      return String(customer.email || '').trim().toLowerCase() || null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+const syncStripeSubscriptionObject = async ({
+  subscriptionObject,
+  eventId,
+  eventType,
+  fallbackClerkUserId = '',
+}) => {
+  if (!subscriptionObject || typeof subscriptionObject !== 'object') return;
+  const stripeSubscriptionId = String(subscriptionObject.id || '');
+  const stripeCustomerId = String(subscriptionObject.customer || '');
+  const stripePriceId = String(subscriptionObject.items?.data?.[0]?.price?.id || '');
+  if (!stripeSubscriptionId || !stripeCustomerId || !stripePriceId) {
+    return;
+  }
+
+  let clerkUserId =
+    String(subscriptionObject.metadata?.clerk_user_id || '').trim() || String(fallbackClerkUserId || '').trim();
+
+  if (!clerkUserId) {
+    const existingByCustomer = await getUserByStripeCustomerId({ stripeCustomerId });
+    clerkUserId = String(existingByCustomer?.clerk_user_id || '').trim();
+  }
+
+  if (!clerkUserId) {
+    const customerEmail = await resolveStripeCustomerEmail(stripeCustomerId);
+    if (customerEmail) {
+      const existingByEmail = await getUserByEmail({ email: customerEmail });
+      clerkUserId = String(existingByEmail?.clerk_user_id || '').trim();
+    }
+  }
+
+  if (!clerkUserId) {
+    console.warn('Stripe subscription event ignored: unable to map customer to app user', {
+      stripeSubscriptionId,
+      stripeCustomerId,
+      eventId,
+      eventType,
+    });
+    return;
+  }
+
+  await setUserStripeCustomerId({ clerkUserId, stripeCustomerId });
+  const synced = await upsertStripeSubscription({
+    clerkUserId,
+    stripeCustomerId,
+    stripeSubscriptionId,
+    stripePriceId,
+    stripeStatus: String(subscriptionObject.status || ''),
+    currentPeriodStartEpoch: Number(subscriptionObject.current_period_start || 0),
+    currentPeriodEndEpoch: Number(subscriptionObject.current_period_end || 0),
+    cancelAtPeriodEnd: Boolean(subscriptionObject.cancel_at_period_end),
+    eventType,
+    eventId,
+    eventPayload: {
+      status: subscriptionObject.status,
+      stripe_subscription_id: stripeSubscriptionId,
+      stripe_customer_id: stripeCustomerId,
+      stripe_price_id: stripePriceId,
+    },
+  });
+  if (!synced?.ok) {
+    throw new Error(synced?.error || 'Failed to sync Stripe subscription');
+  }
+};
+
+const refreshStripeSubscriptionForUser = async ({ clerkUserId, stripeCustomerId }) => {
+  if (!isStripeReady() || !clerkUserId || !stripeCustomerId) return;
+  try {
+    const response = await stripe.subscriptions.list({
+      customer: stripeCustomerId,
+      status: 'all',
+      limit: 10,
+    });
+    const preferredStatuses = new Set(['active', 'trialing', 'past_due', 'unpaid']);
+    const candidate = (response?.data || [])
+      .filter((subscription) => preferredStatuses.has(String(subscription?.status || '').toLowerCase()))
+      .sort((a, b) => Number(b?.created || 0) - Number(a?.created || 0))[0];
+    if (!candidate) return;
+    await syncStripeSubscriptionObject({
+      subscriptionObject: candidate,
+      eventId: `manual_sync_${candidate.id}_${Date.now()}`,
+      eventType: 'manual_subscription_refresh',
+      fallbackClerkUserId: clerkUserId,
+    });
+  } catch (error) {
+    console.warn(
+      'Stripe subscription refresh failed:',
+      error instanceof Error ? error.message : String(error)
+    );
+  }
 };
 
 const readSkillFiles = async () => {
@@ -218,6 +473,47 @@ const readSkillFiles = async () => {
   }
 };
 
+const ensureStripeCustomerForUser = async ({ clerkUserId, email, fullName }) => {
+  if (!isStripeReady()) return null;
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  if (!clerkUserId || !normalizedEmail) return null;
+
+  const existingUser = await getUserByClerkId({ clerkUserId });
+  const existingCustomerId = String(existingUser?.stripe_customer_id || '').trim();
+  if (existingCustomerId) {
+    return existingCustomerId;
+  }
+
+  let stripeCustomerId = '';
+  try {
+    const existingCustomers = await stripe.customers.list({ email: normalizedEmail, limit: 1 });
+    stripeCustomerId = String(existingCustomers?.data?.[0]?.id || '').trim();
+  } catch (error) {
+    console.warn('Stripe customer lookup failed:', error instanceof Error ? error.message : String(error));
+  }
+
+  if (!stripeCustomerId) {
+    const createdCustomer = await stripe.customers.create({
+      email: normalizedEmail,
+      name: fullName || undefined,
+      metadata: {
+        clerk_user_id: clerkUserId,
+      },
+    });
+    stripeCustomerId = String(createdCustomer?.id || '').trim();
+  }
+
+  if (stripeCustomerId) {
+    await setUserStripeCustomerId({
+      clerkUserId,
+      stripeCustomerId,
+    });
+    return stripeCustomerId;
+  }
+
+  return null;
+};
+
 const syncAuthenticatedUser = async (userId) => {
   if (!userId) return;
   const user = await clerkClient.users.getUser(userId);
@@ -227,6 +523,15 @@ const syncAuthenticatedUser = async (userId) => {
     user?.username ||
     null;
   await upsertUser({ clerkUserId: userId, email: primaryEmail, fullName });
+  try {
+    await ensureStripeCustomerForUser({
+      clerkUserId: userId,
+      email: primaryEmail,
+      fullName,
+    });
+  } catch (error) {
+    console.warn('Stripe customer sync failed:', error instanceof Error ? error.message : String(error));
+  }
 };
 
 const requireApiAuth = (req, res, next) => {
@@ -468,6 +773,143 @@ app.post('/api/bootstrap', requireApiAuth, async (req, res) => {
   }
 });
 
+app.get('/api/plans', requireApiAuth, async (_req, res) => {
+  try {
+    const plans = await getPlanCatalog();
+    res.json({
+      plans: plans.map((plan) => ({
+        code: plan.code,
+        name: plan.name,
+        priceCents: Number(plan.price_cents || 0),
+        billingInterval: plan.billing_interval || 'month',
+        trialDays: Number(plan.trial_days || 0),
+        monthlyCreditsLimit: plan.monthly_credits_limit == null ? null : Number(plan.monthly_credits_limit),
+        videoGenerationsLimit: plan.video_generations_limit == null ? null : Number(plan.video_generations_limit),
+        allow4k: Boolean(plan.allow_4k),
+        isStripeConfigured: Boolean(plan.stripe_price_id),
+      })),
+    });
+  } catch (error) {
+    console.error('Plans error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to load plans');
+  }
+});
+
+app.post('/api/billing/checkout-session', requireApiAuth, async (req, res) => {
+  try {
+    if (!isStripeReady()) {
+      res.status(500).send(stripeConfigError || 'Stripe is not configured on server');
+      return;
+    }
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+    const planCode = String(req.body?.planCode || '').trim();
+    if (!planCode) {
+      res.status(400).send('Missing planCode');
+      return;
+    }
+
+    await syncAuthenticatedUser(userId);
+    const plan = await getPlanByCode({ code: planCode });
+    if (!plan) {
+      res.status(404).send(`Plan "${planCode}" not found`);
+      return;
+    }
+    if (!plan.stripe_price_id) {
+      res.status(400).send(`Plan "${planCode}" has no Stripe price configured`);
+      return;
+    }
+
+    const user = await getUserByClerkId({ clerkUserId: userId });
+    const email = String(user?.email || '').trim();
+    if (!email) {
+      res.status(400).send('User email is required before creating checkout session');
+      return;
+    }
+
+    let stripeCustomerId = String(user?.stripe_customer_id || '').trim();
+    if (!stripeCustomerId) {
+      const customer = await stripe.customers.create({
+        email,
+        name: user?.full_name || undefined,
+        metadata: {
+          clerk_user_id: userId,
+        },
+      });
+      stripeCustomerId = customer.id;
+      await setUserStripeCustomerId({
+        clerkUserId: userId,
+        stripeCustomerId,
+      });
+    }
+
+    const { successUrl, cancelUrl } = resolveStripeCheckoutUrls(req);
+    const session = await stripe.checkout.sessions.create({
+      mode: 'subscription',
+      customer: stripeCustomerId,
+      line_items: [{ price: plan.stripe_price_id, quantity: 1 }],
+      success_url: successUrl,
+      cancel_url: cancelUrl,
+      allow_promotion_codes: true,
+      metadata: {
+        clerk_user_id: userId,
+        plan_code: plan.code,
+      },
+      client_reference_id: userId,
+    });
+
+    res.json({
+      checkoutUrl: session.url,
+      sessionId: session.id,
+    });
+  } catch (error) {
+    console.error('Checkout session error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to create checkout session');
+  }
+});
+
+app.post('/api/billing/portal-session', requireApiAuth, async (req, res) => {
+  try {
+    if (!isStripeReady()) {
+      res.status(500).send(stripeConfigError || 'Stripe is not configured on server');
+      return;
+    }
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+    await syncAuthenticatedUser(userId);
+    const user = await getUserByClerkId({ clerkUserId: userId });
+    let stripeCustomerId = String(user?.stripe_customer_id || '').trim();
+    if (!stripeCustomerId) {
+      stripeCustomerId = await ensureStripeCustomerForUser({
+        clerkUserId: userId,
+        email: user?.email || '',
+        fullName: user?.full_name || '',
+      });
+    }
+    if (!stripeCustomerId) {
+      res.status(400).send('Unable to create Stripe customer for this user.');
+      return;
+    }
+    const returnUrl = String(req.body?.returnUrl || `${clientOrigin.replace(/\/$/, '')}/billing`).trim();
+    const session = await stripe.billingPortal.sessions.create({
+      customer: stripeCustomerId,
+      return_url: returnUrl,
+    });
+    res.json({
+      portalUrl: session.url,
+    });
+  } catch (error) {
+    console.error('Billing portal error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to create billing portal session');
+  }
+});
+
 app.get('/api/subscription-status', requireApiAuth, async (req, res) => {
   try {
     const { userId } = getAuth(req);
@@ -476,14 +918,27 @@ app.get('/api/subscription-status', requireApiAuth, async (req, res) => {
       return;
     }
     await syncAuthenticatedUser(userId);
+    const user = await getUserByClerkId({ clerkUserId: userId });
+    const stripeCustomerId = String(user?.stripe_customer_id || '').trim();
+    if (stripeCustomerId) {
+      await refreshStripeSubscriptionForUser({
+        clerkUserId: userId,
+        stripeCustomerId,
+      });
+    }
     const status = await getSubscriptionStatus({ clerkUserId: userId });
     res.json({
       allowed: status?.allowed ?? true,
       reason: status?.reason || null,
       planCode: status?.planCode || null,
+      subscriptionId: status?.subscriptionId || null,
       status: status?.status || null,
+      periodStart: status?.periodStart || null,
       periodEnd: status?.periodEnd || null,
       usage: status?.usage || { used: 0, limit: null },
+      usageUnit: status?.usageUnit || 'credits',
+      remainingCredits: status?.remainingCredits ?? null,
+      hasStripeCustomer: Boolean(stripeCustomerId),
     });
   } catch (error) {
     console.error('Subscription status error:', error);
@@ -872,6 +1327,13 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
 
   const { userId } = getAuth(req);
   let requestId = null;
+  let allowance = null;
+  const estimatedCredits = estimateGenerationCredits({
+    durationSeconds,
+    model: veoModelId,
+    resolution,
+    ratio,
+  });
 
   try {
     if (userId) {
@@ -883,13 +1345,27 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       (Boolean(refinedPrompt && String(refinedPrompt).trim()) ||
         Boolean(userResponse && String(userResponse).trim()));
     if (shouldEnforceUsageLimit && userId) {
-      const allowance = await checkGenerateAllowed({ clerkUserId: userId });
+      allowance = await checkGenerateAllowed({
+        clerkUserId: userId,
+        requiredCredits: estimatedCredits,
+      });
       if (!allowance.allowed) {
         res.status(402).json({
           error: allowance.reason || 'Usage limit reached.',
           category: 'quota',
           retryable: false,
           usage: allowance.usage || null,
+          estimatedCredits,
+        });
+        return;
+      }
+      if (allowance.planCode === 'free_trial' && Number(durationSeconds || 8) !== 8) {
+        res.status(402).json({
+          error: 'Free trial includes one 8-second video. Subscribe for custom durations.',
+          category: 'quota',
+          retryable: false,
+          usage: allowance.usage || null,
+          estimatedCredits,
         });
         return;
       }
@@ -908,19 +1384,11 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         ratio,
         durationSeconds,
         resolution,
+        creditsCost: estimatedCredits,
         promptEnhancement: Boolean(promptEnhancement),
         watermark: Boolean(watermark),
         referenceImageUri,
         // TODO: Add 'status' column update for 'planning', 'clarifying'
-      });
-    }
-
-    // Count usage when the user starts final video generation (before long-running call).
-    if (shouldEnforceUsageLimit && userId) {
-      await recordGenerationUsage({
-        clerkUserId: userId,
-        durationSeconds: Number(durationSeconds || 0),
-        requestId,
       });
     }
 
@@ -1066,6 +1534,14 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         videoUri: result.videoUri,
         // Keep completed_at after final_prompt/video_meta writes so history order is stable on refresh.
       });
+      if (shouldEnforceUsageLimit && userId) {
+        await recordGenerationUsage({
+          clerkUserId: userId,
+          durationSeconds: Number(durationSeconds || 0),
+          creditsCost: estimatedCredits,
+          requestId,
+        });
+      }
 
       if (result.videoUri) {
         const apiBaseUrl = buildApiBaseUrl(req);
@@ -1085,6 +1561,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
             title: result?.metadata?.title || 'Generated Video',
             description: result?.metadata?.description || '',
           },
+          creditsCost: estimatedCredits,
         });
         return;
       }

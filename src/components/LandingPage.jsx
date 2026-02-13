@@ -42,11 +42,15 @@ const LandingPage = () => {
             {/* Navbar */}
             <nav className="relative z-10 flex items-center justify-between px-6 py-4 max-w-7xl mx-auto">
                 <div className="flex items-center gap-2">
-                    {/* Logo Placeholder */}
                     <div className="text-xl font-bold tracking-tight">Modiva</div>
                 </div>
-                {/* Navigation Links Removed per request */}
-                <div>
+                <div className="flex items-center gap-2">
+                    <button
+                        onClick={() => navigate('/pricing')}
+                        className="bg-white/10 text-white px-4 py-2 rounded-full font-semibold text-sm hover:bg-white/20 transition-colors border border-white/20"
+                    >
+                        PRICING
+                    </button>
                     <button
                         onClick={() => navigate('/sign-in')}
                         className="bg-white text-black px-5 py-2 rounded-full font-semibold text-sm hover:bg-gray-200 transition-colors"
@@ -90,6 +94,11 @@ const LandingPage = () => {
                         </button>
                     </div>
                 </div>
+            </div>
+            <div className="relative z-10 pb-6 text-center text-xs text-gray-400">
+                <button onClick={() => navigate('/terms')} className="hover:text-white transition-colors">Terms</button>
+                <span className="mx-2">•</span>
+                <button onClick={() => navigate('/privacy')} className="hover:text-white transition-colors">Privacy</button>
             </div>
         </div>
     );

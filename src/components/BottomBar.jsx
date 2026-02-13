@@ -23,6 +23,8 @@ const BottomBar = ({
     templates = [],
     onApplyTemplate,
     onDeleteTemplate,
+    estimatedCredits = 0,
+    remainingCredits = null,
 }) => {
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
     const [isTemplateOpen, setIsTemplateOpen] = useState(false);
@@ -318,6 +320,15 @@ const BottomBar = ({
                     )}
                 </div>
             )}
+            <div className="mt-2 text-center text-[11px] text-cyan-200/80">
+                <span>Estimated render cost: {Number(estimatedCredits || 0)} credits</span>
+                {remainingCredits != null && (
+                    <>
+                        <span className="mx-2">•</span>
+                        <span>Remaining after this render: {Math.max(0, Number(remainingCredits || 0) - Number(estimatedCredits || 0))}</span>
+                    </>
+                )}
+            </div>
             <div className="text-center mt-2 text-xs text-gray-500">
                 <span>Draft Mode</span>
                 <span className="mx-2">•</span>

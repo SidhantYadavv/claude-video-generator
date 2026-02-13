@@ -5,16 +5,22 @@ import { URL } from 'url';
 const shouldUseSsl = process.env.PGSSL === 'true';
 const useIamAuth = process.env.USE_IAM_AUTH === 'true';
 const defaultTrialDays = Number(process.env.DEFAULT_TRIAL_DAYS || 14);
-const defaultTrialVideoLimit = Number(process.env.TRIAL_VIDEO_GENERATIONS_LIMIT || 20);
+const defaultTrialVideoLimit = Number(process.env.TRIAL_VIDEO_GENERATIONS_LIMIT || 1);
+const defaultTrialCreditsLimit = Number(process.env.TRIAL_MONTHLY_CREDITS_LIMIT || 80);
 const defaultTrialSecondsLimit = Number(process.env.TRIAL_GENERATION_SECONDS_LIMIT || 240);
 const defaultTrialStorageMbLimit = Number(process.env.TRIAL_STORAGE_MB_LIMIT || 2048);
-const uwaterlooVideoLimit = Number(process.env.UWATERLOO_VIDEO_GENERATIONS_LIMIT || 100);
-const specialWaterlooEmails = new Set(
-  String(process.env.UWATERLOO_SPECIAL_EMAILS || 'martinochwat1@gmail.com')
-    .split(',')
-    .map((value) => value.trim().toLowerCase())
-    .filter(Boolean)
-);
+const starterVideoLimit = Number(process.env.STARTER_VIDEO_GENERATIONS_LIMIT || 80);
+const proVideoLimit = Number(process.env.PRO_VIDEO_GENERATIONS_LIMIT || 400);
+const businessVideoLimit = Number(process.env.BUSINESS_VIDEO_GENERATIONS_LIMIT || 1400);
+const starterCreditsLimit = Number(process.env.STARTER_MONTHLY_CREDITS_LIMIT || 6400);
+const proCreditsLimit = Number(process.env.PRO_MONTHLY_CREDITS_LIMIT || 32000);
+const businessCreditsLimit = Number(process.env.BUSINESS_MONTHLY_CREDITS_LIMIT || 112000);
+const starterPriceCents = Number(process.env.STARTER_PRICE_CENTS || 3900);
+const proPriceCents = Number(process.env.PRO_PRICE_CENTS || 14900);
+const businessPriceCents = Number(process.env.BUSINESS_PRICE_CENTS || 39900);
+const stripePriceStarter = String(process.env.STRIPE_PRICE_STARTER || '');
+const stripePricePro = String(process.env.STRIPE_PRICE_PRO || '');
+const stripePriceBusiness = String(process.env.STRIPE_PRICE_BUSINESS || '');
 
 let pool = null;
 
@@ -103,6 +109,9 @@ export async function ensureSchema() {
       ALTER TABLE users
       ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
+      ALTER TABLE users
+      ADD COLUMN IF NOT EXISTS stripe_customer_id TEXT;
+
       CREATE TABLE IF NOT EXISTS generate_requests (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         clerk_user_id TEXT NOT NULL,
@@ -138,6 +147,9 @@ export async function ensureSchema() {
       ALTER TABLE generate_requests
       ADD COLUMN IF NOT EXISTS rating SMALLINT;
 
+      ALTER TABLE generate_requests
+      ADD COLUMN IF NOT EXISTS credits_cost INTEGER NOT NULL DEFAULT 0;
+
       CREATE TABLE IF NOT EXISTS agent_memory_entries (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         clerk_user_id TEXT NOT NULL,
@@ -156,7 +168,11 @@ export async function ensureSchema() {
         name TEXT NOT NULL,
         price_cents INTEGER NOT NULL DEFAULT 0,
         billing_interval TEXT NOT NULL DEFAULT 'month',
+        stripe_product_id TEXT,
+        stripe_price_id TEXT,
+        allow_4k BOOLEAN NOT NULL DEFAULT false,
         trial_days INTEGER NOT NULL DEFAULT 0,
+        monthly_credits_limit INTEGER,
         video_generations_limit INTEGER,
         generation_seconds_limit INTEGER,
         storage_mb_limit NUMERIC(12,2),
@@ -164,6 +180,18 @@ export async function ensureSchema() {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      ALTER TABLE plans
+      ADD COLUMN IF NOT EXISTS stripe_product_id TEXT;
+
+      ALTER TABLE plans
+      ADD COLUMN IF NOT EXISTS stripe_price_id TEXT;
+
+      ALTER TABLE plans
+      ADD COLUMN IF NOT EXISTS allow_4k BOOLEAN NOT NULL DEFAULT false;
+
+      ALTER TABLE plans
+      ADD COLUMN IF NOT EXISTS monthly_credits_limit INTEGER;
 
       CREATE TABLE IF NOT EXISTS subscriptions (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -191,12 +219,17 @@ export async function ensureSchema() {
       CREATE INDEX IF NOT EXISTS idx_subscriptions_user_id ON subscriptions(user_id);
       CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status);
 
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_subscriptions_provider_subscription_unique
+      ON subscriptions(provider_subscription_id)
+      WHERE provider_subscription_id IS NOT NULL;
+
       CREATE TABLE IF NOT EXISTS subscription_usage (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         subscription_id UUID NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
         user_id TEXT NOT NULL,
         period_start TIMESTAMPTZ NOT NULL,
         period_end TIMESTAMPTZ NOT NULL,
+        credits_used INTEGER NOT NULL DEFAULT 0,
         video_generations_used INTEGER NOT NULL DEFAULT 0,
         generation_seconds_used INTEGER NOT NULL DEFAULT 0,
         storage_mb_used NUMERIC(12,2) NOT NULL DEFAULT 0,
@@ -211,6 +244,16 @@ export async function ensureSchema() {
 
       CREATE INDEX IF NOT EXISTS idx_subscription_usage_user_id ON subscription_usage(user_id);
       CREATE INDEX IF NOT EXISTS idx_subscription_usage_period ON subscription_usage(period_start, period_end);
+
+      ALTER TABLE subscription_usage
+      ADD COLUMN IF NOT EXISTS credits_used INTEGER NOT NULL DEFAULT 0;
+
+      CREATE TABLE IF NOT EXISTS stripe_webhook_events (
+        id TEXT PRIMARY KEY,
+        event_type TEXT NOT NULL,
+        payload JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
 
       CREATE TABLE IF NOT EXISTS shared_chats (
         id TEXT PRIMARY KEY,
@@ -265,6 +308,14 @@ export async function ensureSchema() {
     `
     );
 
+    await pool.query(
+      `
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_stripe_customer_unique
+      ON users (stripe_customer_id)
+      WHERE stripe_customer_id IS NOT NULL
+    `
+    );
+
     // One-time cleanup: merge duplicate usage rows per subscription into one row.
     await pool.query(
       `
@@ -274,6 +325,7 @@ export async function ensureSchema() {
           (MIN(id::text))::uuid AS keep_id,
           MIN(period_start) AS period_start,
           MAX(period_end) AS period_end,
+          SUM(credits_used) AS credits_used,
           SUM(video_generations_used) AS video_generations_used,
           SUM(generation_seconds_used) AS generation_seconds_used,
           SUM(storage_mb_used) AS storage_mb_used,
@@ -287,6 +339,7 @@ export async function ensureSchema() {
       SET
         period_start = m.period_start,
         period_end = m.period_end,
+        credits_used = m.credits_used,
         video_generations_used = m.video_generations_used,
         generation_seconds_used = m.generation_seconds_used,
         storage_mb_used = m.storage_mb_used,
@@ -361,16 +414,24 @@ export async function ensureSchema() {
         name,
         price_cents,
         billing_interval,
+        stripe_product_id,
+        stripe_price_id,
+        allow_4k,
         trial_days,
+        monthly_credits_limit,
         video_generations_limit,
         generation_seconds_limit,
         storage_mb_limit,
         is_active
       )
-      VALUES ($1, $2, 0, 'month', $3, $4, $5, $6, true)
+      VALUES ($1, $2, 0, 'month', NULL, NULL, false, $3, $4, $5, $6, $7, true)
       ON CONFLICT (code)
       DO UPDATE SET
+        stripe_product_id = EXCLUDED.stripe_product_id,
+        stripe_price_id = EXCLUDED.stripe_price_id,
+        allow_4k = EXCLUDED.allow_4k,
         trial_days = EXCLUDED.trial_days,
+        monthly_credits_limit = EXCLUDED.monthly_credits_limit,
         video_generations_limit = EXCLUDED.video_generations_limit,
         generation_seconds_limit = EXCLUDED.generation_seconds_limit,
         storage_mb_limit = EXCLUDED.storage_mb_limit,
@@ -381,6 +442,7 @@ export async function ensureSchema() {
         'free_trial',
         'Free Trial',
         defaultTrialDays,
+        defaultTrialCreditsLimit,
         defaultTrialVideoLimit,
         defaultTrialSecondsLimit,
         defaultTrialStorageMbLimit,
@@ -394,20 +456,100 @@ export async function ensureSchema() {
         name,
         price_cents,
         billing_interval,
+        stripe_product_id,
+        stripe_price_id,
+        allow_4k,
         trial_days,
+        monthly_credits_limit,
         video_generations_limit,
         generation_seconds_limit,
         storage_mb_limit,
         is_active
       )
-      VALUES ($1, $2, 0, 'month', 0, $3, NULL, NULL, true)
+      VALUES ($1, $2, $3, 'month', NULL, $4, true, 0, $5, $6, NULL, NULL, true)
       ON CONFLICT (code)
       DO UPDATE SET
+        price_cents = EXCLUDED.price_cents,
+        stripe_price_id = EXCLUDED.stripe_price_id,
+        allow_4k = EXCLUDED.allow_4k,
+        monthly_credits_limit = EXCLUDED.monthly_credits_limit,
         video_generations_limit = EXCLUDED.video_generations_limit,
         is_active = true,
         updated_at = NOW()
     `,
-      ['uwaterloo_free', 'University of Waterloo Free', uwaterlooVideoLimit]
+      ['starter', 'Starter', starterPriceCents, stripePriceStarter || null, starterCreditsLimit, starterVideoLimit]
+    );
+
+    await pool.query(
+      `
+      INSERT INTO plans (
+        code,
+        name,
+        price_cents,
+        billing_interval,
+        stripe_product_id,
+        stripe_price_id,
+        allow_4k,
+        trial_days,
+        monthly_credits_limit,
+        video_generations_limit,
+        generation_seconds_limit,
+        storage_mb_limit,
+        is_active
+      )
+      VALUES ($1, $2, $3, 'month', NULL, $4, true, 0, $5, $6, NULL, NULL, true)
+      ON CONFLICT (code)
+      DO UPDATE SET
+        price_cents = EXCLUDED.price_cents,
+        stripe_price_id = EXCLUDED.stripe_price_id,
+        allow_4k = EXCLUDED.allow_4k,
+        monthly_credits_limit = EXCLUDED.monthly_credits_limit,
+        video_generations_limit = EXCLUDED.video_generations_limit,
+        is_active = true,
+        updated_at = NOW()
+    `,
+      ['pro', 'Pro', proPriceCents, stripePricePro || null, proCreditsLimit, proVideoLimit]
+    );
+
+    await pool.query(
+      `
+      INSERT INTO plans (
+        code,
+        name,
+        price_cents,
+        billing_interval,
+        stripe_product_id,
+        stripe_price_id,
+        allow_4k,
+        trial_days,
+        monthly_credits_limit,
+        video_generations_limit,
+        generation_seconds_limit,
+        storage_mb_limit,
+        is_active
+      )
+      VALUES ($1, $2, $3, 'month', NULL, $4, true, 0, $5, $6, NULL, NULL, true)
+      ON CONFLICT (code)
+      DO UPDATE SET
+        price_cents = EXCLUDED.price_cents,
+        stripe_price_id = EXCLUDED.stripe_price_id,
+        allow_4k = EXCLUDED.allow_4k,
+        monthly_credits_limit = EXCLUDED.monthly_credits_limit,
+        video_generations_limit = EXCLUDED.video_generations_limit,
+        is_active = true,
+        updated_at = NOW()
+    `,
+      ['business', 'Business', businessPriceCents, stripePriceBusiness || null, businessCreditsLimit, businessVideoLimit]
+    );
+
+    await pool.query(
+      `
+      UPDATE plans
+      SET
+        is_active = false,
+        updated_at = NOW()
+      WHERE code = 'uwaterloo_free'
+    `
     );
 
     console.log('Database schema ensured.');
@@ -419,38 +561,52 @@ export async function ensureSchema() {
 async function ensureFreeTrialSubscription(clerkUserId) {
   if (!clerkUserId) return;
 
-  const emailLookup = await safeQuery(
+  await safeQuery(
     `
-    SELECT lower(email) AS email
-    FROM users
-    WHERE clerk_user_id = $1
-    LIMIT 1
+    UPDATE subscriptions s
+    SET
+      status = 'expired',
+      ended_at = COALESCE(s.ended_at, NOW()),
+      updated_at = NOW(),
+      last_event_type = 'legacy_plan_expired',
+      last_event_at = NOW()
+    FROM plans p
+    WHERE s.plan_id = p.id
+      AND s.user_id = $1
+      AND s.provider = 'internal'
+      AND s.status IN ('trialing', 'active', 'past_due')
+      AND p.code = 'uwaterloo_free'
   `,
     [clerkUserId]
   );
-  const email = String(emailLookup?.rows?.[0]?.email || '').toLowerCase();
-  const isWaterlooAccount =
-    Boolean(email && email.endsWith('@uwaterloo.ca')) || specialWaterlooEmails.has(email);
-  const targetPlanCode = isWaterlooAccount ? 'uwaterloo_free' : 'free_trial';
-  const targetStatus = isWaterlooAccount ? 'active' : 'trialing';
-  const durationDays = isWaterlooAccount ? 36500 : null;
 
-  if (isWaterlooAccount) {
+  const hasStripeActiveResult = await safeQuery(
+    `
+    SELECT EXISTS (
+      SELECT 1
+      FROM subscriptions
+      WHERE user_id = $1
+        AND provider = 'stripe'
+        AND status IN ('trialing', 'active', 'past_due')
+    ) AS has_stripe_active
+  `,
+    [clerkUserId]
+  );
+  const hasStripeActive = Boolean(hasStripeActiveResult?.rows?.[0]?.has_stripe_active);
+
+  if (hasStripeActive) {
     await safeQuery(
       `
-      UPDATE subscriptions s
+      UPDATE subscriptions
       SET
-        plan_id = p.id,
-        status = 'active',
-        trial_end_at = NULL,
-        current_period_end = NOW() + interval '36500 days',
+        status = 'expired',
+        ended_at = COALESCE(ended_at, NOW()),
         updated_at = NOW(),
-        last_event_type = 'waterloo_upgrade',
+        last_event_type = 'internal_replaced_by_stripe',
         last_event_at = NOW()
-      FROM plans p
-      WHERE s.user_id = $1
-        AND s.status IN ('trialing', 'active', 'past_due')
-        AND p.code = 'uwaterloo_free'
+      WHERE user_id = $1
+        AND provider = 'internal'
+        AND status IN ('trialing', 'active', 'past_due')
     `,
       [clerkUserId]
     );
@@ -468,7 +624,7 @@ async function ensureFreeTrialSubscription(clerkUserId) {
     selected_plan AS (
       SELECT id, trial_days
       FROM plans
-      WHERE code = $2 AND is_active = true
+      WHERE code = 'free_trial' AND is_active = true
       LIMIT 1
     ),
     inserted AS (
@@ -485,15 +641,12 @@ async function ensureFreeTrialSubscription(clerkUserId) {
       SELECT
         $1,
         p.id,
-        $3::text,
+        'trialing',
         'internal',
         NOW(),
-        CASE
-          WHEN $3::text = 'trialing' THEN NOW() + (p.trial_days || ' days')::interval
-          ELSE NULL
-        END,
+        NOW() + (p.trial_days || ' days')::interval,
         NOW(),
-        NOW() + ((COALESCE($4::integer, p.trial_days)) || ' days')::interval
+        NOW() + (p.trial_days || ' days')::interval
       FROM selected_plan p
       WHERE NOT EXISTS (SELECT 1 FROM active_existing)
       ON CONFLICT DO NOTHING
@@ -506,9 +659,21 @@ async function ensureFreeTrialSubscription(clerkUserId) {
         s.current_period_start,
         s.current_period_end
       FROM subscriptions s
+      JOIN plans p ON p.id = s.plan_id
       WHERE s.user_id = $1
         AND s.status IN ('trialing', 'active', 'past_due')
-      ORDER BY s.created_at DESC, s.id DESC
+      ORDER BY
+        CASE WHEN s.provider = 'stripe' THEN 0 ELSE 1 END,
+        CASE p.code
+          WHEN 'business' THEN 0
+          WHEN 'pro' THEN 1
+          WHEN 'starter' THEN 2
+          WHEN 'free_trial' THEN 3
+          ELSE 9
+        END,
+        s.current_period_end DESC,
+        s.created_at DESC,
+        s.id DESC
       LIMIT 1
     )
     INSERT INTO subscription_usage (
@@ -536,7 +701,7 @@ async function ensureFreeTrialSubscription(clerkUserId) {
       period_end = EXCLUDED.period_end,
       updated_at = NOW()
   `,
-    [clerkUserId, targetPlanCode, targetStatus, durationDays]
+    [clerkUserId]
   );
 }
 
@@ -613,6 +778,7 @@ export async function createGenerateRequest(payload) {
     ratio,
     durationSeconds,
     resolution,
+    creditsCost,
     promptEnhancement,
     watermark,
     referenceImageUri,
@@ -629,11 +795,12 @@ export async function createGenerateRequest(payload) {
       ratio,
       duration_seconds,
       resolution,
+      credits_cost,
       reference_image_uri,
       prompt_enhancement,
       watermark
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
     RETURNING id
   `,
     [
@@ -645,6 +812,7 @@ export async function createGenerateRequest(payload) {
       ratio,
       durationSeconds,
       resolution,
+      Number(creditsCost || 0),
       referenceImageUri || null,
       promptEnhancement,
       watermark,
@@ -767,7 +935,9 @@ async function getActiveSubscription(clerkUserId) {
       s.trial_end_at,
       s.current_period_start,
       s.current_period_end,
+      s.provider,
       p.code AS plan_code,
+      p.monthly_credits_limit,
       p.video_generations_limit,
       p.generation_seconds_limit,
       p.storage_mb_limit
@@ -775,7 +945,18 @@ async function getActiveSubscription(clerkUserId) {
     JOIN plans p ON p.id = s.plan_id
     WHERE s.user_id = $1
       AND s.status IN ('trialing', 'active', 'past_due')
-    ORDER BY s.created_at DESC
+    ORDER BY
+      CASE WHEN s.provider = 'stripe' THEN 0 ELSE 1 END,
+      CASE p.code
+        WHEN 'business' THEN 0
+        WHEN 'pro' THEN 1
+        WHEN 'starter' THEN 2
+        WHEN 'free_trial' THEN 3
+        ELSE 9
+      END,
+      s.current_period_end DESC,
+      s.created_at DESC,
+      s.id DESC
     LIMIT 1
   `,
     [clerkUserId]
@@ -789,11 +970,25 @@ async function enforceSingleActiveSubscription(clerkUserId) {
     `
     WITH ranked AS (
       SELECT
-        id,
-        ROW_NUMBER() OVER (ORDER BY created_at DESC, id DESC) AS rn
-      FROM subscriptions
-      WHERE user_id = $1
-        AND status IN ('trialing', 'active', 'past_due')
+        s.id,
+        ROW_NUMBER() OVER (
+          ORDER BY
+            CASE WHEN s.provider = 'stripe' THEN 0 ELSE 1 END,
+            CASE p.code
+              WHEN 'business' THEN 0
+              WHEN 'pro' THEN 1
+              WHEN 'starter' THEN 2
+              WHEN 'free_trial' THEN 3
+              ELSE 9
+            END,
+            s.current_period_end DESC,
+            s.created_at DESC,
+            s.id DESC
+        ) AS rn
+      FROM subscriptions s
+      JOIN plans p ON p.id = s.plan_id
+      WHERE s.user_id = $1
+        AND s.status IN ('trialing', 'active', 'past_due')
     )
     UPDATE subscriptions s
     SET
@@ -820,6 +1015,7 @@ async function ensureUsagePeriodRow(subscription) {
         (MIN(id::text))::uuid AS keep_id,
         MIN(period_start) AS period_start,
         MAX(period_end) AS period_end,
+        SUM(credits_used) AS credits_used,
         SUM(video_generations_used) AS video_generations_used,
         SUM(generation_seconds_used) AS generation_seconds_used,
         SUM(storage_mb_used) AS storage_mb_used,
@@ -834,6 +1030,7 @@ async function ensureUsagePeriodRow(subscription) {
     SET
       period_start = p.period_start,
       period_end = p.period_end,
+      credits_used = p.credits_used,
       video_generations_used = p.video_generations_used,
       generation_seconds_used = p.generation_seconds_used,
       storage_mb_used = p.storage_mb_used,
@@ -915,7 +1112,7 @@ async function ensureUsagePeriodRow(subscription) {
   );
 }
 
-export async function checkGenerateAllowed({ clerkUserId }) {
+export async function checkGenerateAllowed({ clerkUserId, requiredCredits = 0 }) {
   if (!clerkUserId) {
     return { allowed: true };
   }
@@ -953,30 +1150,34 @@ export async function checkGenerateAllowed({ clerkUserId }) {
   await ensureUsagePeriodRow(subscription);
   const usageResult = await safeQuery(
     `
-    SELECT COALESCE(SUM(video_generations_used), 0) AS video_generations_used
+    SELECT COALESCE(SUM(credits_used), 0) AS credits_used
     FROM subscription_usage
     WHERE subscription_id = $1
   `,
     [subscription.id]
   );
-  const used = Number(usageResult?.rows?.[0]?.video_generations_used || 0);
-  const limit = subscription.video_generations_limit == null
+  const used = Number(usageResult?.rows?.[0]?.credits_used || 0);
+  const limit = subscription.monthly_credits_limit == null
     ? null
-    : Number(subscription.video_generations_limit);
+    : Number(subscription.monthly_credits_limit);
+  const estimatedCost = Math.max(0, Number(requiredCredits || 0));
 
-  if (limit != null && used >= limit) {
-    const planLabel = subscription.plan_code === 'uwaterloo_free' ? 'Waterloo plan' : 'Trial';
+  if (limit != null && used + estimatedCost > limit) {
     return {
       allowed: false,
-      reason: `${planLabel} limit reached (${used}/${limit} videos).`,
+      reason: `Credits exceeded (${used}/${limit}). This render needs ${estimatedCost} credits.`,
       usage: { used, limit },
+      estimatedCost,
     };
   }
 
   return {
     allowed: true,
     usage: { used, limit },
+    estimatedCost,
+    remaining: limit == null ? null : Math.max(0, limit - used),
     subscriptionId: subscription.id,
+    planCode: subscription.plan_code,
   };
 }
 
@@ -998,16 +1199,16 @@ export async function getSubscriptionStatus({ clerkUserId }) {
   await ensureUsagePeriodRow(subscription);
   const usageResult = await safeQuery(
     `
-    SELECT COALESCE(SUM(video_generations_used), 0) AS video_generations_used
+    SELECT COALESCE(SUM(credits_used), 0) AS credits_used
     FROM subscription_usage
     WHERE subscription_id = $1
   `,
     [subscription.id]
   );
-  const used = Number(usageResult?.rows?.[0]?.video_generations_used || 0);
-  const limit = subscription.video_generations_limit == null
+  const used = Number(usageResult?.rows?.[0]?.credits_used || 0);
+  const limit = subscription.monthly_credits_limit == null
     ? null
-    : Number(subscription.video_generations_limit);
+    : Number(subscription.monthly_credits_limit);
 
   const now = new Date();
   const trialEndAt = subscription.trial_end_at ? new Date(subscription.trial_end_at) : null;
@@ -1023,16 +1224,25 @@ export async function getSubscriptionStatus({ clerkUserId }) {
     reason: trialExpired
       ? 'Your free trial has ended. Please upgrade to continue generating.'
       : limitReached
-        ? `Usage limit reached (${used}/${limit} videos).`
+        ? `Usage limit reached (${used}/${limit} credits).`
         : null,
     planCode: subscription.plan_code,
+    subscriptionId: subscription.id,
     status: subscription.status,
+    periodStart: subscription.current_period_start,
     periodEnd: subscription.current_period_end,
     usage: { used, limit },
+    usageUnit: 'credits',
+    remainingCredits: limit == null ? null : Math.max(0, limit - used),
   };
 }
 
-export async function recordGenerationUsage({ clerkUserId, durationSeconds = 0, requestId }) {
+export async function recordGenerationUsage({
+  clerkUserId,
+  durationSeconds = 0,
+  requestId,
+  creditsCost = 0,
+}) {
   if (!clerkUserId) return;
   await enforceSingleActiveSubscription(clerkUserId);
   const subscription = await getActiveSubscription(clerkUserId);
@@ -1040,6 +1250,7 @@ export async function recordGenerationUsage({ clerkUserId, durationSeconds = 0, 
   await ensureUsagePeriodRow(subscription);
 
   const seconds = Number(durationSeconds || 0);
+  const cost = Math.max(0, Number(creditsCost || 0));
 
   const updateResult = await safeQuery(
     `
@@ -1053,8 +1264,9 @@ export async function recordGenerationUsage({ clerkUserId, durationSeconds = 0, 
     UPDATE subscription_usage su
     SET
       user_id = $2::text,
+      credits_used = su.credits_used + $5::integer,
       video_generations_used = su.video_generations_used + 1,
-      generation_seconds_used = su.generation_seconds_used + $5::integer,
+      generation_seconds_used = su.generation_seconds_used + $6::integer,
       event_count = su.event_count + 1,
       period_start = $3::timestamptz,
       period_end = $4::timestamptz,
@@ -1067,8 +1279,9 @@ export async function recordGenerationUsage({ clerkUserId, durationSeconds = 0, 
             jsonb_build_object(
               'type', 'video_generate',
               'at', NOW(),
-              'seconds', $5::integer,
-              'request_id', $6::text
+              'seconds', $6::integer,
+              'credits', $5::integer,
+              'request_id', $7::text
             )
           )
         ELSE su.usage_events_log
@@ -1082,6 +1295,7 @@ export async function recordGenerationUsage({ clerkUserId, durationSeconds = 0, 
       clerkUserId,
       subscription.current_period_start,
       subscription.current_period_end,
+      cost,
       seconds,
       requestId || null,
     ]
@@ -1095,6 +1309,7 @@ export async function recordGenerationUsage({ clerkUserId, durationSeconds = 0, 
       user_id,
       period_start,
       period_end,
+      credits_used,
       video_generations_used,
       generation_seconds_used,
       event_count,
@@ -1107,8 +1322,9 @@ export async function recordGenerationUsage({ clerkUserId, durationSeconds = 0, 
       $2::text,
       $3::timestamptz,
       $4::timestamptz,
-      1,
       $5::integer,
+      1,
+      $6::integer,
       1,
       NOW(),
       'video_generate',
@@ -1116,13 +1332,15 @@ export async function recordGenerationUsage({ clerkUserId, durationSeconds = 0, 
         jsonb_build_object(
           'type', 'video_generate',
           'at', NOW(),
-          'seconds', $5::integer,
-          'request_id', $6::text
+          'seconds', $6::integer,
+          'credits', $5::integer,
+          'request_id', $7::text
       )
       )
     )
     ON CONFLICT (subscription_id)
     DO UPDATE SET
+      credits_used = subscription_usage.credits_used + EXCLUDED.credits_used,
       video_generations_used = subscription_usage.video_generations_used + 1,
       generation_seconds_used = subscription_usage.generation_seconds_used + EXCLUDED.generation_seconds_used,
       event_count = subscription_usage.event_count + 1,
@@ -1137,6 +1355,7 @@ export async function recordGenerationUsage({ clerkUserId, durationSeconds = 0, 
         clerkUserId,
         subscription.current_period_start,
         subscription.current_period_end,
+        cost,
         seconds,
         requestId || null,
       ]
@@ -1220,4 +1439,329 @@ export async function getSharedChatSnapshot({ shareId }) {
     [shareId]
   );
   return result?.rows?.[0] || null;
+}
+
+export async function getUserByClerkId({ clerkUserId }) {
+  if (!clerkUserId) return null;
+  const result = await safeQuery(
+    `
+    SELECT id, clerk_user_id, email, full_name, stripe_customer_id
+    FROM users
+    WHERE clerk_user_id = $1
+    LIMIT 1
+  `,
+    [clerkUserId]
+  );
+  return result?.rows?.[0] || null;
+}
+
+export async function getUserByEmail({ email }) {
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  if (!normalizedEmail) return null;
+  const result = await safeQuery(
+    `
+    SELECT id, clerk_user_id, email, full_name, stripe_customer_id
+    FROM users
+    WHERE lower(email) = lower($1)
+    LIMIT 1
+  `,
+    [normalizedEmail]
+  );
+  return result?.rows?.[0] || null;
+}
+
+export async function getUserByStripeCustomerId({ stripeCustomerId }) {
+  const normalized = String(stripeCustomerId || '').trim();
+  if (!normalized) return null;
+  const result = await safeQuery(
+    `
+    SELECT id, clerk_user_id, email, full_name, stripe_customer_id
+    FROM users
+    WHERE stripe_customer_id = $1
+    LIMIT 1
+  `,
+    [normalized]
+  );
+  return result?.rows?.[0] || null;
+}
+
+export async function setUserStripeCustomerId({ clerkUserId, stripeCustomerId }) {
+  const normalizedCustomerId = String(stripeCustomerId || '').trim();
+  if (!clerkUserId || !normalizedCustomerId) return null;
+  const result = await safeQuery(
+    `
+    UPDATE users
+    SET stripe_customer_id = $2,
+        updated_at = NOW()
+    WHERE clerk_user_id = $1
+    RETURNING clerk_user_id, stripe_customer_id
+  `,
+    [clerkUserId, normalizedCustomerId]
+  );
+  return result?.rows?.[0] || null;
+}
+
+export async function getPlanCatalog() {
+  const result = await safeQuery(
+    `
+    SELECT
+      id,
+      code,
+      name,
+      price_cents,
+      billing_interval,
+      stripe_price_id,
+      allow_4k,
+      trial_days,
+      monthly_credits_limit,
+      video_generations_limit,
+      generation_seconds_limit,
+      storage_mb_limit
+    FROM plans
+    WHERE is_active = true
+    ORDER BY
+      CASE code
+        WHEN 'free_trial' THEN 0
+        WHEN 'starter' THEN 1
+        WHEN 'pro' THEN 2
+        WHEN 'business' THEN 3
+        ELSE 99
+      END,
+      price_cents ASC
+  `
+  );
+  return result?.rows || [];
+}
+
+export async function getPlanByCode({ code }) {
+  const normalizedCode = String(code || '').trim();
+  if (!normalizedCode) return null;
+  const result = await safeQuery(
+    `
+    SELECT
+      id,
+      code,
+      name,
+      price_cents,
+      billing_interval,
+      stripe_price_id,
+      allow_4k,
+      trial_days,
+      monthly_credits_limit,
+      video_generations_limit,
+      generation_seconds_limit,
+      storage_mb_limit
+    FROM plans
+    WHERE code = $1
+      AND is_active = true
+    LIMIT 1
+  `,
+    [normalizedCode]
+  );
+  return result?.rows?.[0] || null;
+}
+
+export async function getPlanByStripePriceId({ stripePriceId }) {
+  const normalizedPriceId = String(stripePriceId || '').trim();
+  if (!normalizedPriceId) return null;
+  const result = await safeQuery(
+    `
+    SELECT
+      id,
+      code,
+      name,
+      stripe_price_id,
+      price_cents,
+      billing_interval,
+      allow_4k,
+      monthly_credits_limit,
+      video_generations_limit
+    FROM plans
+    WHERE stripe_price_id = $1
+      AND is_active = true
+    LIMIT 1
+  `,
+    [normalizedPriceId]
+  );
+  return result?.rows?.[0] || null;
+}
+
+export async function markStripeWebhookEventProcessed({ eventId, eventType, payload }) {
+  const normalizedEventId = String(eventId || '').trim();
+  if (!normalizedEventId) return false;
+  const result = await safeQuery(
+    `
+    INSERT INTO stripe_webhook_events (id, event_type, payload)
+    VALUES ($1, $2, $3::jsonb)
+    ON CONFLICT (id) DO NOTHING
+    RETURNING id
+  `,
+    [normalizedEventId, String(eventType || 'unknown'), JSON.stringify(payload || {})]
+  );
+  return Boolean(result?.rowCount > 0);
+}
+
+const mapStripeStatusToInternal = (status) => {
+  const normalized = String(status || '').toLowerCase();
+  if (normalized === 'trialing') return 'trialing';
+  if (normalized === 'active') return 'active';
+  if (normalized === 'past_due') return 'past_due';
+  if (normalized === 'canceled') return 'canceled';
+  if (normalized === 'incomplete_expired') return 'expired';
+  if (normalized === 'unpaid') return 'past_due';
+  return 'active';
+};
+
+export async function upsertStripeSubscription({
+  clerkUserId,
+  stripeCustomerId,
+  stripeSubscriptionId,
+  stripePriceId,
+  stripeStatus,
+  currentPeriodStartEpoch,
+  currentPeriodEndEpoch,
+  cancelAtPeriodEnd = false,
+  eventType,
+  eventId,
+  eventPayload,
+}) {
+  if (!clerkUserId || !stripeSubscriptionId) {
+    return { ok: false, error: 'Missing user or subscription id' };
+  }
+  const plan = await getPlanByStripePriceId({ stripePriceId });
+  if (!plan?.id) {
+    return { ok: false, error: `No active plan found for Stripe price ${stripePriceId || 'unknown'}` };
+  }
+
+  const internalStatus = mapStripeStatusToInternal(stripeStatus);
+  const periodStart = Number(currentPeriodStartEpoch || Math.floor(Date.now() / 1000));
+  const periodEnd = Number(currentPeriodEndEpoch || periodStart + 30 * 24 * 60 * 60);
+
+  const upserted = await safeQuery(
+    `
+    INSERT INTO subscriptions (
+      user_id,
+      plan_id,
+      status,
+      provider,
+      provider_customer_id,
+      provider_subscription_id,
+      started_at,
+      trial_end_at,
+      current_period_start,
+      current_period_end,
+      cancel_at_period_end,
+      canceled_at,
+      ended_at,
+      last_event_type,
+      last_event_id,
+      last_event_at,
+      billing_event_log,
+      updated_at
+    )
+    VALUES (
+      $1,
+      $2::uuid,
+      $3,
+      'stripe',
+      $4,
+      $5,
+      TO_TIMESTAMP($6),
+      NULL,
+      TO_TIMESTAMP($6),
+      TO_TIMESTAMP($7),
+      $8,
+      CASE WHEN $3 = 'canceled' THEN NOW() ELSE NULL END,
+      CASE WHEN $3 IN ('canceled', 'expired') THEN NOW() ELSE NULL END,
+      $9,
+      $10,
+      NOW(),
+      jsonb_build_array($11::jsonb),
+      NOW()
+    )
+    ON CONFLICT (provider_subscription_id)
+    DO UPDATE SET
+      user_id = EXCLUDED.user_id,
+      plan_id = EXCLUDED.plan_id,
+      status = EXCLUDED.status,
+      provider_customer_id = EXCLUDED.provider_customer_id,
+      current_period_start = EXCLUDED.current_period_start,
+      current_period_end = EXCLUDED.current_period_end,
+      cancel_at_period_end = EXCLUDED.cancel_at_period_end,
+      canceled_at = CASE WHEN EXCLUDED.status = 'canceled' THEN NOW() ELSE subscriptions.canceled_at END,
+      ended_at = CASE WHEN EXCLUDED.status IN ('canceled', 'expired') THEN NOW() ELSE subscriptions.ended_at END,
+      last_event_type = EXCLUDED.last_event_type,
+      last_event_id = EXCLUDED.last_event_id,
+      last_event_at = NOW(),
+      billing_event_log = CASE
+        WHEN jsonb_array_length(subscriptions.billing_event_log) < 100
+          THEN subscriptions.billing_event_log || jsonb_build_array($11::jsonb)
+        ELSE subscriptions.billing_event_log
+      END,
+      updated_at = NOW()
+    RETURNING id, status, current_period_start, current_period_end
+  `,
+    [
+      clerkUserId,
+      plan.id,
+      internalStatus,
+      stripeCustomerId || null,
+      stripeSubscriptionId,
+      periodStart,
+      periodEnd,
+      Boolean(cancelAtPeriodEnd),
+      String(eventType || 'stripe_event'),
+      String(eventId || ''),
+      JSON.stringify(eventPayload || {}),
+    ]
+  );
+
+  const subscriptionId = upserted?.rows?.[0]?.id;
+  if (!subscriptionId) {
+    return { ok: false, error: 'Unable to upsert subscription row' };
+  }
+
+  await safeQuery(
+    `
+    UPDATE subscriptions
+    SET
+      status = 'expired',
+      ended_at = COALESCE(ended_at, NOW()),
+      updated_at = NOW(),
+      last_event_type = 'stripe_replace_expired',
+      last_event_at = NOW()
+    WHERE user_id = $1
+      AND id <> $2::uuid
+      AND status IN ('trialing', 'active', 'past_due')
+  `,
+    [clerkUserId, subscriptionId]
+  );
+
+  if (['trialing', 'active', 'past_due'].includes(internalStatus)) {
+    await safeQuery(
+      `
+      INSERT INTO subscription_usage (
+        subscription_id,
+        user_id,
+        period_start,
+        period_end
+      )
+      VALUES (
+        $1::uuid,
+        $2::text,
+        TO_TIMESTAMP($3),
+        TO_TIMESTAMP($4)
+      )
+      ON CONFLICT (subscription_id)
+      DO UPDATE SET
+        user_id = EXCLUDED.user_id,
+        period_start = EXCLUDED.period_start,
+        period_end = EXCLUDED.period_end,
+        updated_at = NOW()
+    `,
+      [subscriptionId, clerkUserId, periodStart, periodEnd]
+    );
+  }
+
+  return { ok: true, subscriptionId, planCode: plan.code, status: internalStatus };
 }

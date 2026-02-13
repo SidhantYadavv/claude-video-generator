@@ -401,7 +401,7 @@ function Studio() {
         setChats(prev => prev.map(chat => {
             if (chat.id === currentChatId) {
                 const newTitle = chat.messages.length === 0
-                    ? (inputPrompt.length > 20 ? inputPrompt.substring(0, 20) + '...' : inputPrompt)
+                    ? (inputPrompt.length > 30 ? inputPrompt.substring(0, 30) + '...' : inputPrompt)
                     : chat.title;
                 return { ...chat, title: newTitle, messages: [...chat.messages, newMessage] };
             }

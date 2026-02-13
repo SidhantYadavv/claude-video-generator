@@ -8,7 +8,9 @@
     "dev:server": "nodemon server/index.js",
     "build": "vite build",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "dev:db": "cloud-sql-proxy --gcloud-auth --address 127.0.0.1 --port ${DB_PROXY_PORT:-5432} ${CLOUDSQL_INSTANCE_CONNECTION_NAME}",
+    "dev:backend": "./scripts/dev-backend.sh"
   },
   "dependencies": {
     "@clerk/clerk-react": "^5.7.2",

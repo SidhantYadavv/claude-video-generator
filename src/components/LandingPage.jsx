@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import VideoBackground from './VideoBackground';
 
 const LandingPage = () => {
     const [prompt, setPrompt] = useState('');
@@ -35,36 +36,16 @@ const LandingPage = () => {
 
     return (
         <div className="relative min-h-screen w-full bg-black text-white font-sans overflow-hidden">
-            {/* Background Carousel */}
-            <div className="absolute inset-0 z-0">
-                {backgroundImages.map((img, index) => (
-                    <div
-                        key={img}
-                        className={`absolute inset-0 transition-opacity duration-1000 ease-in-out ${index === currentImageIndex ? 'opacity-60' : 'opacity-0'}`}
-                    >
-                        <img
-                            src={img}
-                            alt={`Background ${index + 1}`}
-                            className="w-full h-full object-cover"
-                        />
-                    </div>
-                ))}
-                <div className="absolute inset-0 bg-gradient-to-t from-black via-black/40 to-transparent" />
-            </div>
+            {/* Background Video Slideshow */}
+            <VideoBackground />
 
             {/* Navbar */}
-            <nav className="relative z-10 flex items-center justify-between px-8 py-6 max-w-7xl mx-auto">
+            <nav className="relative z-10 flex items-center justify-between px-6 py-4 max-w-7xl mx-auto">
                 <div className="flex items-center gap-2">
                     {/* Logo Placeholder */}
-                    <div className="text-xl font-bold tracking-tight">Video creation website</div>
+                    <div className="text-xl font-bold tracking-tight">Modiva</div>
                 </div>
-                <div className="hidden md:flex items-center gap-6 text-sm font-medium text-gray-300">
-                    <a href="#" className="hover:text-white transition-colors">DREAM MACHINE</a>
-                    <a href="#" className="hover:text-white transition-colors">API</a>
-                    <a href="#" className="hover:text-white transition-colors">ENTERPRISE</a>
-                    <a href="#" className="hover:text-white transition-colors">NEWS</a>
-                    <a href="#" className="hover:text-white transition-colors">RESEARCH</a>
-                </div>
+                {/* Navigation Links Removed per request */}
                 <div>
                     <button
                         onClick={() => navigate('/sign-in')}

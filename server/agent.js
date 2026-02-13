@@ -668,6 +668,9 @@ const dedupeList = (values = [], max = 4) => {
 const getUseCaseProfile = (useCase = 'other') =>
     USE_CASE_PROFILES[normalizeUseCase(useCase)] || USE_CASE_PROFILES.other;
 
+const MAX_CLARIFICATION_QUESTIONS = 2;
+const JUST_GENERATE_PATTERN = /\bjust\s+generate\b/i;
+
 // Define the Flow
 export const generateVideoFlow = ai.defineFlow(
     {
@@ -928,7 +931,7 @@ Return strict JSON only:
 }
 
 Constraints:
-- 3-4 question_items.
+- 1-2 question_items.
 - Keep question_items concrete and under 14 words.
 - Align questions to required fields and current missing fields.
 - chips should be short (max 6 words each).`,
@@ -954,10 +957,10 @@ Constraints:
                 Array.isArray(parsedPlan.question_items)
                     ? parsedPlan.question_items
                     : [],
-                4
+                MAX_CLARIFICATION_QUESTIONS
             );
             if (questionItems.length === 0) {
-                questionItems = profile.defaultQuestions.slice(0, 4);
+                questionItems = profile.defaultQuestions.slice(0, MAX_CLARIFICATION_QUESTIONS);
             }
             const rawChips = Array.isArray(parsedPlan.chips) ? parsedPlan.chips : [];
             let chips = dedupeList(
@@ -971,8 +974,6 @@ Constraints:
                 questionItems = [
                     'What type of video do you want?',
                     'Who is the target audience?',
-                    'What tone/style should it use?',
-                    'Target length and platform?',
                 ];
                 chips = ['Product ad', 'Meme short', 'News brief'];
             }
@@ -1072,7 +1073,7 @@ Return strict JSON only:
 Rules:
 - If user reply is mostly another question, set need_clarification=true.
 - If required fields are missing, set need_clarification=true.
-- Prefer clarification over assumptions.
+- Prefer one final clarification at most, then proceed with best assumptions.
 - Keep question_items concrete and short.
 `,
             preferredModel: 'analysis',
@@ -1091,15 +1092,19 @@ Rules:
         const clarificationNeeded = Boolean(clarification.need_clarification)
             || looksLikeQuestion(userResponse)
             || executionMissingFields.length > 0;
-        if (clarificationNeeded) {
+        const hasPriorPlanContext = Boolean(String(previousPlan || '').trim());
+        const shouldForceProceed =
+            hasPriorPlanContext ||
+            JUST_GENERATE_PATTERN.test(String(userResponse || ''));
+        if (clarificationNeeded && !shouldForceProceed) {
             const questionLead = String(clarification.question_lead || 'Please confirm these details before I generate:').trim();
             const items = dedupeList(
                 Array.isArray(clarification.question_items) ? clarification.question_items : [],
-                4
+                MAX_CLARIFICATION_QUESTIONS
             );
             const fallbackItems = items.length > 0
                 ? items
-                : executionProfile.defaultQuestions.slice(0, 4);
+                : executionProfile.defaultQuestions.slice(0, MAX_CLARIFICATION_QUESTIONS);
             const chips = [
                 ...new Set(
                     (Array.isArray(clarification.chips) ? clarification.chips : [])

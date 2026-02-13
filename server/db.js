@@ -980,6 +980,58 @@ export async function checkGenerateAllowed({ clerkUserId }) {
   };
 }
 
+export async function getSubscriptionStatus({ clerkUserId }) {
+  if (!clerkUserId) return null;
+
+  await ensureFreeTrialSubscription(clerkUserId);
+  await enforceSingleActiveSubscription(clerkUserId);
+  const subscription = await getActiveSubscription(clerkUserId);
+  if (!subscription) {
+    return {
+      hasSubscription: false,
+      allowed: false,
+      reason: 'No active subscription found for this user.',
+      usage: { used: 0, limit: null },
+    };
+  }
+
+  await ensureUsagePeriodRow(subscription);
+  const usageResult = await safeQuery(
+    `
+    SELECT COALESCE(SUM(video_generations_used), 0) AS video_generations_used
+    FROM subscription_usage
+    WHERE subscription_id = $1
+  `,
+    [subscription.id]
+  );
+  const used = Number(usageResult?.rows?.[0]?.video_generations_used || 0);
+  const limit = subscription.video_generations_limit == null
+    ? null
+    : Number(subscription.video_generations_limit);
+
+  const now = new Date();
+  const trialEndAt = subscription.trial_end_at ? new Date(subscription.trial_end_at) : null;
+  const periodEndAt = subscription.current_period_end ? new Date(subscription.current_period_end) : null;
+  const trialExpired =
+    subscription.status === 'trialing' &&
+    ((trialEndAt && now > trialEndAt) || (periodEndAt && now > periodEndAt));
+  const limitReached = limit != null && used >= limit;
+
+  return {
+    hasSubscription: true,
+    allowed: !trialExpired && !limitReached,
+    reason: trialExpired
+      ? 'Your free trial has ended. Please upgrade to continue generating.'
+      : limitReached
+        ? `Usage limit reached (${used}/${limit} videos).`
+        : null,
+    planCode: subscription.plan_code,
+    status: subscription.status,
+    periodEnd: subscription.current_period_end,
+    usage: { used, limit },
+  };
+}
+
 export async function recordGenerationUsage({ clerkUserId, durationSeconds = 0, requestId }) {
   if (!clerkUserId) return;
   await enforceSingleActiveSubscription(clerkUserId);

@@ -31,7 +31,16 @@ const parsePromptBlocks = (text = '') => {
         });
 };
 
-const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = false, onRateVideo }) => {
+const errorCategoryHelp = {
+    subscription: 'Your account needs an active plan.',
+    quota: 'You have reached the generation quota for your plan.',
+    permissions: 'Service account or project permissions are missing.',
+    validation: 'Input is invalid (prompt, image, or parameters).',
+    timeout: 'Generation timed out. Retry with a shorter prompt.',
+    unknown: 'Unexpected error. Retry and check backend logs.',
+};
+
+const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = false, onRateVideo, onVideoAction, onCreateVariant }) => {
     const scrollRef = useRef(null);
 
     // Auto-scroll to bottom of messages
@@ -187,6 +196,16 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                     const showPromptUsed = Boolean(showMediaFrame && promptUsed && !hasAdjacentRefinedPrompt);
                     const promptUsedBlocks = parsePromptBlocks(promptUsed);
                     const headerPrompt = msg.prompt === 'Generating final video...' ? 'Final video generation' : msg.prompt;
+                    const generationTimeline = Array.isArray(msg.generationTimeline) ? msg.generationTimeline : [];
+                    const variantPeers = msg.variantGroupKey
+                        ? messages.filter((candidate) =>
+                            candidate.type === 'video' &&
+                            candidate.videoUrl &&
+                            candidate.variantGroupKey === msg.variantGroupKey
+                        )
+                        : [];
+                    const isLatestVariantInGroup = variantPeers.length > 1 && variantPeers[variantPeers.length - 1]?.id === msg.id;
+                    const comparisonPair = isLatestVariantInGroup ? variantPeers.slice(-2) : [];
                     const aspectClass = msg.ratio === '9:16'
                         ? 'aspect-[9/16]'
                         : msg.ratio === '1:1'
@@ -208,9 +227,10 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                     <div className="flex items-center gap-2 mb-0.5">
                                         <span className="font-bold text-gray-300 text-sm">You</span>
                                         <span className="text-[10px] text-gray-500">{msg.timestamp}</span>
+                                        {msg.isPinned && <span className="text-[10px] text-yellow-300">Pinned</span>}
                                     </div>
                                     <p className="text-white text-lg font-medium leading-relaxed">
-                                        {headerPrompt}
+                                        {msg.displayName || headerPrompt}
                                     </p>
                                 </div>
                             </div>
@@ -246,6 +266,22 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                     <p className="text-sm text-gray-200">
                                         {msg.statusText || 'Understanding your request...'}
                                     </p>
+                                </div>
+                            )}
+
+                            {generationTimeline.length > 0 && (
+                                <div className="mx-11 mt-2 max-w-2xl rounded-xl border border-white/10 bg-black/20 px-4 py-3">
+                                    <p className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold mb-2">Generation Timeline</p>
+                                    <div className="space-y-1.5">
+                                        {generationTimeline.map((step) => (
+                                            <div key={step.id} className="flex items-center justify-between gap-4 text-xs">
+                                                <span className={`${step.state === 'error' ? 'text-red-300' : step.state === 'success' ? 'text-emerald-300' : 'text-gray-200'}`}>
+                                                    {step.label}
+                                                </span>
+                                                <span className="text-gray-500">{step.timestamp}</span>
+                                            </div>
+                                        ))}
+                                    </div>
                                 </div>
                             )}
 
@@ -305,9 +341,49 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                         <div className="absolute inset-0 flex flex-col items-center justify-center bg-red-950/20 text-center p-6">
                                             <div className="w-10 h-10 bg-red-500/20 rounded-full flex items-center justify-center text-red-500 mb-3 text-lg">⚠️</div>
                                             <p className="text-red-400 text-sm font-medium">{msg.error}</p>
-                                            <button className="mt-3 text-[10px] font-bold uppercase tracking-widest text-white/50 hover:text-white transition-colors">Retry</button>
                                         </div>
                                     ) : null}
+                                </div>
+                            )}
+
+                            {msg.videoUrl && (
+                                <div className="mt-3 mx-auto max-w-3xl flex flex-wrap items-center justify-end gap-2">
+                                    <button onClick={() => onCreateVariant && onCreateVariant({ messageId: msg.id })} className="rounded-full border border-indigo-300/40 bg-indigo-900/30 px-3 py-1 text-xs text-indigo-100 hover:bg-indigo-800/40">Variant</button>
+                                    <button onClick={() => onVideoAction && onVideoAction({ action: 'save_template', messageId: msg.id })} className="rounded-full border border-emerald-300/40 bg-emerald-900/20 px-3 py-1 text-xs text-emerald-100 hover:bg-emerald-800/30">Save Template</button>
+                                    <button onClick={() => onVideoAction && onVideoAction({ action: 'duplicate', messageId: msg.id })} className="rounded-full border border-white/20 px-3 py-1 text-xs text-gray-100 hover:bg-white/10">Duplicate</button>
+                                    <button onClick={() => onVideoAction && onVideoAction({ action: 'rename', messageId: msg.id })} className="rounded-full border border-white/20 px-3 py-1 text-xs text-gray-100 hover:bg-white/10">Rename</button>
+                                    <button onClick={() => onVideoAction && onVideoAction({ action: 'move_to_end', messageId: msg.id })} className="rounded-full border border-white/20 px-3 py-1 text-xs text-gray-100 hover:bg-white/10">Move to Chat End</button>
+                                    <button onClick={() => onVideoAction && onVideoAction({ action: 'toggle_pin', messageId: msg.id })} className="rounded-full border border-white/20 px-3 py-1 text-xs text-gray-100 hover:bg-white/10">{msg.isPinned ? 'Unpin' : 'Pin'}</button>
+                                    <button onClick={() => onVideoAction && onVideoAction({ action: 'delete', messageId: msg.id })} className="rounded-full border border-red-300/40 bg-red-900/20 px-3 py-1 text-xs text-red-100 hover:bg-red-800/30">Delete</button>
+                                </div>
+                            )}
+
+                            {msg.error && (
+                                <div className="mt-3 mx-auto max-w-3xl rounded-xl border border-red-400/25 bg-red-950/25 p-4">
+                                    <p className="text-[10px] uppercase tracking-wider text-red-200 font-semibold mb-1">Diagnostics</p>
+                                    <p className="text-sm text-red-100 mb-1">{msg.error}</p>
+                                    <p className="text-xs text-red-200/90">
+                                        Category: {(msg.errorDetails?.category || 'unknown').toUpperCase()}
+                                        {msg.errorDetails?.statusCode ? ` • HTTP ${msg.errorDetails.statusCode}` : ''}
+                                        {msg.errorDetails?.retryable ? ' • Retryable' : ' • Needs fix'}
+                                    </p>
+                                    <p className="text-xs text-red-100/80 mt-2">
+                                        {errorCategoryHelp[msg.errorDetails?.category || 'unknown']}
+                                    </p>
+                                </div>
+                            )}
+
+                            {comparisonPair.length === 2 && (
+                                <div className="mt-4 mx-auto max-w-3xl rounded-xl border border-indigo-400/25 bg-indigo-950/25 p-4">
+                                    <p className="text-[10px] uppercase tracking-wider text-indigo-200 font-semibold mb-3">Variant Comparison</p>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                        {comparisonPair.map((variant, variantIndex) => (
+                                            <div key={`${variant.id}-compare`} className="rounded-lg border border-white/10 bg-black/30 p-2">
+                                                <p className="text-[10px] text-gray-400 mb-2">{variantIndex === 0 ? 'Previous' : 'Latest'}</p>
+                                                <video src={variant.videoUrl} controls className="w-full rounded-md bg-black" />
+                                            </div>
+                                        ))}
+                                    </div>
                                 </div>
                             )}
 

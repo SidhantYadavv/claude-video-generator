@@ -17,8 +17,12 @@ const BottomBar = ({
     onClearReferenceImage,
     uploadedImagePreviewUrl,
     isUploadingImage = false,
+    templates = [],
+    onApplyTemplate,
+    onDeleteTemplate,
 }) => {
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+    const [isTemplateOpen, setIsTemplateOpen] = useState(false);
     const timeoutRef = React.useRef(null);
     const modelOptions = [
         { value: 'veo-3.1-fast-generate-001', label: 'Veo 3.1 Fast' },
@@ -73,6 +77,46 @@ const BottomBar = ({
 
                     {/* Right Side Controls */}
                     <div className="flex items-center gap-3 pr-2">
+                        <div className="relative">
+                            <button
+                                onClick={() => setIsTemplateOpen((prev) => !prev)}
+                                className="bg-gray-800 hover:bg-gray-700 text-xs text-gray-300 px-3 py-1.5 rounded-full border border-gray-600 transition-colors"
+                            >
+                                Templates
+                            </button>
+                            {isTemplateOpen && (
+                                <div className="absolute bottom-full right-0 mb-2 w-72 rounded-xl border border-gray-700 bg-brand-panel p-3 shadow-xl">
+                                    <p className="mb-2 text-[11px] uppercase tracking-wide text-gray-400">Successful Prompts</p>
+                                    <div className="max-h-56 overflow-y-auto space-y-2 pr-1">
+                                        {templates.length === 0 && <p className="text-xs text-gray-500">No saved templates yet.</p>}
+                                        {templates.map((template) => (
+                                            <div key={template.id} className="rounded-lg border border-gray-700 bg-brand-dark p-2">
+                                                <p className="text-xs text-gray-200 truncate">{template.name}</p>
+                                                <p className="mt-1 max-h-8 overflow-hidden text-[11px] text-gray-400">{template.prompt}</p>
+                                                <div className="mt-2 flex items-center justify-end gap-2">
+                                                    <button
+                                                        onClick={() => {
+                                                            onApplyTemplate && onApplyTemplate(template.prompt);
+                                                            setIsTemplateOpen(false);
+                                                        }}
+                                                        className="text-[11px] text-indigo-300 hover:text-indigo-200"
+                                                    >
+                                                        Apply
+                                                    </button>
+                                                    <button
+                                                        onClick={() => onDeleteTemplate && onDeleteTemplate(template.id)}
+                                                        className="text-[11px] text-red-300 hover:text-red-200"
+                                                    >
+                                                        Delete
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
                         {/* Settings Trigger with Hover Popup */}
                         <div
                             className="relative"

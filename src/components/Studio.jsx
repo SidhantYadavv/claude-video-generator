@@ -2,12 +2,26 @@ import React, { useState, useEffect, useRef } from 'react';
 import Canvas from './Canvas';
 import BottomBar from './BottomBar';
 import SidebarLeft from './SidebarLeft';
-import { generateVideo, fetchHistory, bootstrapUser, fetchSkills, createShare, uploadReferenceImage, rateVideo } from '../services/api';
+import { generateVideo, fetchHistory, bootstrapUser, fetchSkills, createShare, uploadReferenceImage, rateVideo, fetchSubscriptionStatus } from '../services/api';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth, useClerk, UserButton } from '@clerk/clerk-react';
 
 function Studio() {
     const defaultChat = { id: 'default', title: 'New Story', messages: [] };
+    const promptTemplateStorageKey = 'veo.promptTemplates.v1';
+    const toTimestamp = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const normalizeVariantGroupKey = (value = '') => String(value || '').trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 240);
+    const createGenerationState = (label, state = 'info') => ({ id: `${Date.now()}-${Math.random()}`, label, state, timestamp: toTimestamp() });
+    const inferErrorCategory = (error) => {
+        if (error?.category) return error.category;
+        const text = String(error?.message || '').toLowerCase();
+        if (text.includes('subscription')) return 'subscription';
+        if (text.includes('quota') || text.includes('limit')) return 'quota';
+        if (text.includes('permission') || text.includes('forbidden') || text.includes('403')) return 'permissions';
+        if (text.includes('timeout') || text.includes('deadline')) return 'timeout';
+        if (text.includes('mime') || text.includes('invalid') || text.includes('400')) return 'validation';
+        return 'unknown';
+    };
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const getTokenWithRetry = async (tokenGetter, attempts = 8, delayMs = 300) => {
         if (!tokenGetter) return null;
@@ -43,6 +57,8 @@ function Studio() {
     const [referenceImage, setReferenceImage] = useState(null);
     const [isUploadingImage, setIsUploadingImage] = useState(false);
     const [quickChips, setQuickChips] = useState([]);
+    const [promptTemplates, setPromptTemplates] = useState([]);
+    const [subscriptionStatus, setSubscriptionStatus] = useState({ usage: { used: 0, limit: null } });
 
     // UI State
     const [isGenerating, setIsGenerating] = useState(false);
@@ -72,6 +88,75 @@ function Studio() {
 
     // Derived State
     const currentChat = chats.find(c => c.id === currentChatId) || chats[0] || defaultChat;
+
+    const loadPromptTemplates = () => {
+        try {
+            const raw = localStorage.getItem(promptTemplateStorageKey);
+            if (!raw) return [];
+            const parsed = JSON.parse(raw);
+            return Array.isArray(parsed) ? parsed : [];
+        } catch {
+            return [];
+        }
+    };
+
+    const persistPromptTemplates = (templates) => {
+        setPromptTemplates(templates);
+        localStorage.setItem(promptTemplateStorageKey, JSON.stringify(templates));
+    };
+
+    const upsertPromptTemplate = ({ name, promptText }) => {
+        const normalizedPrompt = String(promptText || '').trim();
+        if (!normalizedPrompt) return;
+        const normalizedName = String(name || '').trim() || normalizedPrompt.slice(0, 44);
+        const existing = loadPromptTemplates();
+        const withoutDuplicate = existing.filter((item) => item.prompt !== normalizedPrompt && item.name !== normalizedName);
+        const next = [
+            {
+                id: `tpl-${Date.now()}`,
+                name: normalizedName,
+                prompt: normalizedPrompt,
+                createdAt: new Date().toISOString(),
+            },
+            ...withoutDuplicate,
+        ].slice(0, 20);
+        persistPromptTemplates(next);
+    };
+
+    const removePromptTemplate = (templateId) => {
+        const existing = loadPromptTemplates();
+        persistPromptTemplates(existing.filter((item) => item.id !== templateId));
+    };
+
+    const updateMessageById = (chatId, messageId, updater) => {
+        setChats((prev) => prev.map((chat) => {
+            if (chat.id !== chatId) return chat;
+            return {
+                ...chat,
+                messages: chat.messages.map((msg) => (msg.id === messageId ? updater(msg) : msg)),
+            };
+        }));
+    };
+
+    const appendGenerationState = (chatId, messageId, label, state = 'info') => {
+        if (!label) return;
+        updateMessageById(chatId, messageId, (msg) => {
+            const timeline = Array.isArray(msg.generationTimeline) ? [...msg.generationTimeline] : [];
+            const last = timeline[timeline.length - 1];
+            if (last?.label === label) return msg;
+            timeline.push(createGenerationState(label, state));
+            return { ...msg, generationTimeline: timeline, statusText: label };
+        });
+    };
+
+    const refreshSubscriptionUsage = async () => {
+        try {
+            const status = await fetchSubscriptionStatus({ getToken });
+            setSubscriptionStatus(status || { usage: { used: 0, limit: null } });
+        } catch (error) {
+            console.warn('Failed to load subscription status:', error);
+        }
+    };
 
     const createNewChat = () => {
         const newId = Date.now().toString();
@@ -130,7 +215,7 @@ function Studio() {
                 id: Date.now(),
                 type: 'user_reply',
                 prompt: inputPrompt,
-                timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                timestamp: toTimestamp()
             };
 
             // Add Reply first. Refined prompt and loading are appended after preview.
@@ -177,7 +262,7 @@ function Studio() {
                                 id: refinedMsgId,
                                 type: 'refined_prompt',
                                 text: refinedPromptText,
-                                timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                                timestamp: toTimestamp()
                             });
                         }
                         nextMessages.push({
@@ -189,7 +274,9 @@ function Studio() {
                             videoUrl: null,
                             ratio,
                             refinedPrompt: refinedPromptText || '',
-                            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                            variantGroupKey: normalizeVariantGroupKey(refinedPromptText || activePlan.originalPrompt),
+                            generationTimeline: [createGenerationState('Refining your brief...', 'running')],
+                            timestamp: toTimestamp()
                         });
                         return { ...chat, messages: nextMessages };
                     }
@@ -228,7 +315,21 @@ function Studio() {
                             ...chat,
                             messages: chat.messages.map(msg =>
                                 msg.id === loadingMsgId
-                                    ? { ...msg, isGenerating: false, requestId: result.requestId, rating: result.rating ?? null, videoUrl: playableVideoUrl, videoSourceUri: result.videoSourceUri, imageUrl: result.imageUrl, generatedText: result.generatedText || { title: result.title, description: result.description }, refinedPrompt: refinedPromptText || '' }
+                                    ? {
+                                        ...msg,
+                                        isGenerating: false,
+                                        requestId: result.requestId,
+                                        rating: result.rating ?? null,
+                                        videoUrl: playableVideoUrl,
+                                        videoSourceUri: result.videoSourceUri,
+                                        imageUrl: result.imageUrl,
+                                        generatedText: result.generatedText || { title: result.title, description: result.description },
+                                        refinedPrompt: refinedPromptText || '',
+                                        generationTimeline: [
+                                            ...(msg.generationTimeline || []),
+                                            createGenerationState('Video generated successfully.', 'success'),
+                                        ],
+                                    }
                                     : msg
                             )
                         };
@@ -237,6 +338,10 @@ function Studio() {
                 }));
                 // Reset Plan
                 setActivePlan(null);
+                upsertPromptTemplate({
+                    name: `Successful ${toTimestamp()}`,
+                    promptText: refinedPromptText || activePlan.originalPrompt,
+                });
 
             } catch (error) {
                 console.error("Failed to generate video (Phase 2):", error);
@@ -251,8 +356,15 @@ function Studio() {
                                         ...msg,
                                         isGenerating: false,
                                         error: errorMessage,
-                                        type: 'agent_plan',
-                                        text: `**Error**: ${errorMessage}`
+                                        errorDetails: {
+                                            category: inferErrorCategory(error),
+                                            statusCode: error?.statusCode || null,
+                                            retryable: Boolean(error?.retryable),
+                                        },
+                                        generationTimeline: [
+                                            ...(msg.generationTimeline || []),
+                                            createGenerationState('Generation failed.', 'error'),
+                                        ],
                                     }
                                     : msg
                             )
@@ -263,6 +375,7 @@ function Studio() {
             } finally {
                 if (stopThinkingTicker) stopThinkingTicker();
                 setIsGenerating(false);
+                refreshSubscriptionUsage();
             }
             return;
         }
@@ -279,7 +392,9 @@ function Studio() {
             imageUrl: null,
             generatedText: null,
             ratio,
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            variantGroupKey: normalizeVariantGroupKey(inputPrompt),
+            generationTimeline: [createGenerationState('Understanding your request...', 'running')],
+            timestamp: toTimestamp()
         };
 
         // Add Initial Message
@@ -326,7 +441,16 @@ function Studio() {
                     if (chat.id === currentChatId) {
                         // 1. Stop loading on user prompt
                         const updatedMessages = chat.messages.map(msg =>
-                            msg.id === newMsgId ? { ...msg, isGenerating: false } : msg
+                            msg.id === newMsgId
+                                ? {
+                                    ...msg,
+                                    isGenerating: false,
+                                    generationTimeline: [
+                                        ...(msg.generationTimeline || []),
+                                        createGenerationState('Clarification requested.', 'info'),
+                                    ],
+                                }
+                                : msg
                         );
                         // 2. Add Plan Message
                         updatedMessages.push({
@@ -338,7 +462,7 @@ function Studio() {
                                 result.researchNote ? `**Research**: ${result.researchNote}` : null,
                             ].filter(Boolean).join('\n\n') || result.content,
                             thinkingLine: result.thinking || '',
-                            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                            timestamp: toTimestamp()
                         });
                         return { ...chat, messages: updatedMessages };
                     }
@@ -359,13 +483,30 @@ function Studio() {
                             ...chat,
                             messages: chat.messages.map(msg =>
                                 msg.id === newMessage.id
-                                    ? { ...msg, isGenerating: false, requestId: result.requestId, rating: result.rating ?? null, videoUrl: playableVideoUrl, videoSourceUri: result.videoSourceUri, imageUrl: result.imageUrl, generatedText: result.generatedText || { title: result.title, description: result.description } }
+                                    ? {
+                                        ...msg,
+                                        isGenerating: false,
+                                        requestId: result.requestId,
+                                        rating: result.rating ?? null,
+                                        videoUrl: playableVideoUrl,
+                                        videoSourceUri: result.videoSourceUri,
+                                        imageUrl: result.imageUrl,
+                                        generatedText: result.generatedText || { title: result.title, description: result.description },
+                                        generationTimeline: [
+                                            ...(msg.generationTimeline || []),
+                                            createGenerationState('Video generated successfully.', 'success'),
+                                        ],
+                                    }
                                     : msg
                             )
                         };
                     }
                     return chat;
                 }));
+                upsertPromptTemplate({
+                    name: `Successful ${toTimestamp()}`,
+                    promptText: result?.refinedPrompt || inputPrompt,
+                });
             }
 
         } catch (error) {
@@ -380,9 +521,16 @@ function Studio() {
                             ? {
                                 ...msg,
                                 isGenerating: false,
-                                type: 'agent_plan', // Reuse plan type for text display
-                                text: `**Error**: ${errorMessage}\n\nPlease check your .env configuration.`,
-                                error: errorMessage
+                                error: errorMessage,
+                                errorDetails: {
+                                    category: inferErrorCategory(error),
+                                    statusCode: error?.statusCode || null,
+                                    retryable: Boolean(error?.retryable),
+                                },
+                                generationTimeline: [
+                                    ...(msg.generationTimeline || []),
+                                    createGenerationState('Generation failed.', 'error'),
+                                ],
                             }
                             : msg
                     );
@@ -393,6 +541,7 @@ function Studio() {
         } finally {
             stopThinkingTicker();
             setIsGenerating(false);
+            refreshSubscriptionUsage();
         }
     };
 
@@ -410,15 +559,7 @@ function Studio() {
         let stageIndex = 0;
         const applyStage = () => {
             const statusText = stages[Math.min(stageIndex, stages.length - 1)];
-            setChats((prev) => prev.map((chat) => {
-                if (chat.id !== chatId) return chat;
-                return {
-                    ...chat,
-                    messages: chat.messages.map((msg) =>
-                        msg.id === messageId ? { ...msg, statusText } : msg
-                    ),
-                };
-            }));
+            appendGenerationState(chatId, messageId, statusText, 'running');
         };
         applyStage();
         const intervalId = setInterval(() => {
@@ -483,6 +624,177 @@ function Studio() {
             );
         } catch (error) {
             console.error('Rating failed:', error);
+        }
+    };
+
+    const findCurrentMessageById = (messageId) => currentChat?.messages?.find((message) => String(message.id) === String(messageId));
+
+    const handleVideoAction = async ({ action, messageId }) => {
+        if (!messageId || !currentChatId) return;
+        if (action === 'delete') {
+            setChats((prev) => prev.map((chat) => (
+                chat.id === currentChatId
+                    ? { ...chat, messages: chat.messages.filter((message) => String(message.id) !== String(messageId)) }
+                    : chat
+            )));
+            return;
+        }
+        if (action === 'rename') {
+            const current = findCurrentMessageById(messageId);
+            const currentValue = current?.displayName || current?.prompt || 'Video';
+            const nextName = window.prompt('Rename this video', currentValue);
+            if (!nextName || !nextName.trim()) return;
+            updateMessageById(currentChatId, messageId, (message) => ({ ...message, displayName: nextName.trim() }));
+            return;
+        }
+        if (action === 'duplicate') {
+            setChats((prev) => prev.map((chat) => {
+                if (chat.id !== currentChatId) return chat;
+                const index = chat.messages.findIndex((message) => String(message.id) === String(messageId));
+                if (index < 0) return chat;
+                const target = chat.messages[index];
+                const duplicate = {
+                    ...target,
+                    id: `${Date.now()}-dup`,
+                    timestamp: toTimestamp(),
+                    isPinned: false,
+                };
+                const nextMessages = [...chat.messages];
+                nextMessages.splice(index + 1, 0, duplicate);
+                return { ...chat, messages: nextMessages };
+            }));
+            return;
+        }
+        if (action === 'move_to_end') {
+            setChats((prev) => prev.map((chat) => {
+                if (chat.id !== currentChatId) return chat;
+                const index = chat.messages.findIndex((message) => String(message.id) === String(messageId));
+                if (index < 0) return chat;
+                const nextMessages = [...chat.messages];
+                const [target] = nextMessages.splice(index, 1);
+                nextMessages.push(target);
+                return { ...chat, messages: nextMessages };
+            }));
+            return;
+        }
+        if (action === 'toggle_pin') {
+            setChats((prev) => prev.map((chat) => {
+                if (chat.id !== currentChatId) return chat;
+                const index = chat.messages.findIndex((message) => String(message.id) === String(messageId));
+                if (index < 0) return chat;
+                const nextMessages = [...chat.messages];
+                const target = { ...nextMessages[index], isPinned: !nextMessages[index]?.isPinned };
+                nextMessages.splice(index, 1);
+                if (target.isPinned) {
+                    nextMessages.unshift(target);
+                } else {
+                    nextMessages.push(target);
+                }
+                return { ...chat, messages: nextMessages };
+            }));
+            return;
+        }
+        if (action === 'save_template') {
+            const target = findCurrentMessageById(messageId);
+            const sourcePrompt = target?.refinedPrompt || target?.prompt || '';
+            if (!sourcePrompt.trim()) return;
+            const suggestedName = (target?.displayName || target?.prompt || 'Template').slice(0, 40);
+            upsertPromptTemplate({ name: suggestedName, promptText: sourcePrompt });
+        }
+    };
+
+    const handleCreateVariant = async ({ messageId }) => {
+        const baseMessage = findCurrentMessageById(messageId);
+        if (!baseMessage || isGenerating) return;
+        const basePrompt = String(baseMessage.prompt || '').trim();
+        const baseRefinedPrompt = String(baseMessage.refinedPrompt || '').trim();
+        if (!basePrompt && !baseRefinedPrompt) return;
+
+        const variantMessageId = `${Date.now()}-variant`;
+        const variantGroupKey = baseMessage.variantGroupKey || normalizeVariantGroupKey(baseRefinedPrompt || basePrompt);
+        const placeholder = {
+            id: variantMessageId,
+            type: 'video',
+            prompt: basePrompt || 'Variant',
+            refinedPrompt: baseRefinedPrompt || '',
+            displayName: baseMessage.displayName || 'Variant',
+            variantGroupKey,
+            variantOf: baseMessage.id,
+            isGenerating: true,
+            statusText: 'Rendering variant...',
+            ratio,
+            videoUrl: null,
+            generationTimeline: [createGenerationState('Rendering variant...', 'running')],
+            timestamp: toTimestamp(),
+        };
+
+        setChats((prev) => prev.map((chat) => (
+            chat.id === currentChatId
+                ? { ...chat, messages: [...chat.messages, placeholder] }
+                : chat
+        )));
+        setIsGenerating(true);
+        const stopTicker = startThinkingTicker(currentChatId, variantMessageId, [
+            'Rendering variant...',
+            'Sampling alternate direction...',
+            'Finalizing variant output...',
+        ]);
+
+        try {
+            const result = await generateVideo({
+                prompt: basePrompt || baseRefinedPrompt,
+                refinedPrompt: baseRefinedPrompt || undefined,
+                conversationId: currentChatId,
+                model,
+                ratio,
+                durationSeconds: parseInt(duration, 10),
+                resolution,
+                promptEnhancement: false,
+                watermark,
+                skillIds: selectedSkillIds,
+                customSkillPrompt,
+                referenceImageUri: referenceImage?.gcsUri,
+                referenceImageMimeType: referenceImage?.mimeType,
+                getToken,
+            });
+            const playableVideoUrl = await resolvePlayableVideoUrl(result.videoUrl);
+            updateMessageById(currentChatId, variantMessageId, (message) => ({
+                ...message,
+                isGenerating: false,
+                requestId: result.requestId,
+                rating: result.rating ?? null,
+                videoUrl: playableVideoUrl,
+                videoSourceUri: result.videoSourceUri,
+                imageUrl: result.imageUrl,
+                generatedText: result.generatedText || { title: result.title, description: result.description },
+                generationTimeline: [
+                    ...(message.generationTimeline || []),
+                    createGenerationState('Variant generated successfully.', 'success'),
+                ],
+            }));
+            upsertPromptTemplate({
+                name: `Variant ${toTimestamp()}`,
+                promptText: baseRefinedPrompt || basePrompt,
+            });
+        } catch (error) {
+            updateMessageById(currentChatId, variantMessageId, (message) => ({
+                ...message,
+                isGenerating: false,
+                error: error?.message || 'Failed to generate variant.',
+                errorDetails: {
+                    category: inferErrorCategory(error),
+                    statusCode: error?.statusCode || null,
+                    retryable: Boolean(error?.retryable),
+                },
+                generationTimeline: [
+                    ...(message.generationTimeline || []),
+                    createGenerationState('Variant generation failed.', 'error'),
+                ],
+            }));
+        } finally {
+            stopTicker();
+            setIsGenerating(false);
+            refreshSubscriptionUsage();
         }
     };
 
@@ -673,6 +985,15 @@ function Studio() {
     }, [isSignedIn, getToken]);
 
     useEffect(() => {
+        setPromptTemplates(loadPromptTemplates());
+    }, []);
+
+    useEffect(() => {
+        if (!isSignedIn) return;
+        refreshSubscriptionUsage();
+    }, [isSignedIn, getToken]);
+
+    useEffect(() => {
         return () => {
             for (const url of historyVideoBlobUrlsRef.current) {
                 URL.revokeObjectURL(url);
@@ -717,6 +1038,11 @@ function Studio() {
             <div className="flex-1 flex flex-col relative h-full overflow-hidden">
                 {/* Top Right Controls - Absolute */}
                 <div className="absolute top-4 right-4 z-50 flex gap-2 items-center pointer-events-auto">
+                    <div className="rounded-full border border-emerald-300/35 bg-emerald-900/30 px-3 py-1 text-xs text-emerald-100">
+                        {subscriptionStatus?.usage?.limit != null
+                            ? `Usage ${subscriptionStatus.usage.used}/${subscriptionStatus.usage.limit}`
+                            : `Usage ${subscriptionStatus?.usage?.used || 0}`}
+                    </div>
                     <button
                         onClick={handleShare}
                         className="bg-white text-black px-4 py-1.5 rounded-full text-sm font-semibold hover:bg-gray-200 transition-colors"
@@ -741,6 +1067,8 @@ function Studio() {
                         isGenerating={isGenerating}
                         isHistoryLoading={isHistoryLoading}
                         onRateVideo={handleRateVideo}
+                        onVideoAction={handleVideoAction}
+                        onCreateVariant={handleCreateVariant}
                     />
                 </div>
                 {activePlan && quickChips.length > 0 && (
@@ -777,6 +1105,9 @@ function Studio() {
                     onClearReferenceImage={handleClearReferenceImage}
                     uploadedImagePreviewUrl={referenceImage?.previewUrl}
                     isUploadingImage={isUploadingImage}
+                    templates={promptTemplates}
+                    onApplyTemplate={(templatePrompt) => setPrompt(templatePrompt)}
+                    onDeleteTemplate={removePromptTemplate}
                 />
             </div>
         </div>

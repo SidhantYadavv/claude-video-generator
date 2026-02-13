@@ -15,6 +15,7 @@ import {
   ensureSchema,
   getAllAgentMemory,
   getSharedChatSnapshot,
+  getSubscriptionStatus,
   getTopRatedGeneratePatterns,
   getRecentAgentMemory,
   getSuccessfulVideoRequests,
@@ -103,6 +104,27 @@ const resolveMessageGcsUri = (message = {}) => {
   } catch {
     return null;
   }
+};
+
+const categorizeGenerationError = (error) => {
+  const message = error instanceof Error ? error.message : String(error || '');
+  const normalized = message.toLowerCase();
+  if (normalized.includes('no active subscription')) {
+    return { category: 'subscription', retryable: false };
+  }
+  if (normalized.includes('usage limit reached') || normalized.includes('trial has ended')) {
+    return { category: 'quota', retryable: false };
+  }
+  if (normalized.includes('permission') || normalized.includes('forbidden') || normalized.includes('403')) {
+    return { category: 'permissions', retryable: false };
+  }
+  if (normalized.includes('timeout') || normalized.includes('deadline exceeded')) {
+    return { category: 'timeout', retryable: true };
+  }
+  if (normalized.includes('mime type') || normalized.includes('invalid argument') || normalized.includes('missing prompt')) {
+    return { category: 'validation', retryable: false };
+  }
+  return { category: 'unknown', retryable: true };
 };
 
 const readSkillFiles = async () => {
@@ -373,6 +395,29 @@ app.post('/api/bootstrap', requireApiAuth, async (req, res) => {
   } catch (error) {
     console.error('Bootstrap Error:', error);
     res.status(500).send(error instanceof Error ? error.message : 'Failed to bootstrap user');
+  }
+});
+
+app.get('/api/subscription-status', requireApiAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+    await syncAuthenticatedUser(userId);
+    const status = await getSubscriptionStatus({ clerkUserId: userId });
+    res.json({
+      allowed: status?.allowed ?? true,
+      reason: status?.reason || null,
+      planCode: status?.planCode || null,
+      status: status?.status || null,
+      periodEnd: status?.periodEnd || null,
+      usage: status?.usage || { used: 0, limit: null },
+    });
+  } catch (error) {
+    console.error('Subscription status error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to load subscription status');
   }
 });
 
@@ -661,7 +706,12 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
     if (shouldEnforceUsageLimit && userId) {
       const allowance = await checkGenerateAllowed({ clerkUserId: userId });
       if (!allowance.allowed) {
-        res.status(402).send(allowance.reason || 'Usage limit reached.');
+        res.status(402).json({
+          error: allowance.reason || 'Usage limit reached.',
+          category: 'quota',
+          retryable: false,
+          usage: allowance.usage || null,
+        });
         return;
       }
     }
@@ -877,7 +927,12 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         error: error instanceof Error ? error.message : 'Unknown error',
       });
     }
-    res.status(500).send(error instanceof Error ? error.message : 'Unknown error');
+    const parsed = categorizeGenerationError(error);
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Unknown error',
+      category: parsed.category,
+      retryable: parsed.retryable,
+    });
   }
 });
 

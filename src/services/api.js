@@ -65,8 +65,20 @@ export const generateVideo = async ({
         });
 
         if (!response.ok) {
-            const errorText = await response.text();
-            throw new Error(errorText || 'Failed to generate video');
+            const contentType = response.headers.get('content-type') || '';
+            let parsedBody = null;
+            if (contentType.includes('application/json')) {
+                parsedBody = await response.json();
+            } else {
+                const rawText = await response.text();
+                parsedBody = { error: rawText };
+            }
+            const error = new Error(parsedBody?.error || 'Failed to generate video');
+            error.statusCode = response.status;
+            error.category = parsedBody?.category || null;
+            error.retryable = Boolean(parsedBody?.retryable);
+            error.usage = parsedBody?.usage || null;
+            throw error;
         }
 
         const contentType = response.headers.get('content-type');
@@ -231,6 +243,28 @@ export const bootstrapUser = async ({ getToken }) => {
     if (!response.ok) {
         const errorText = await response.text();
         throw new Error(errorText || 'Failed to bootstrap user');
+    }
+
+    return response.json();
+};
+
+export const fetchSubscriptionStatus = async ({ getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+
+    const response = await fetch(`${apiBase}/api/subscription-status`, {
+        method: 'GET',
+        headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+    });
+
+    if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(errorText || 'Failed to load subscription status');
     }
 
     return response.json();

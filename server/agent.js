@@ -35,6 +35,28 @@ const inferImageMimeTypeFromGcsUri = (uri = '') => {
     return 'image/jpeg';
 };
 
+const isGenericVideoRequest = (value = '') => {
+    const normalized = String(value || '').toLowerCase().trim();
+    if (!normalized) return true;
+    const genericPatterns = [
+        /^create (a )?video$/,
+        /^make (a )?video$/,
+        /^create (a )?video ad(s)?$/,
+        /^make (a )?video ad(s)?$/,
+        /^generate (a )?video$/,
+        /^video$/,
+    ];
+    if (genericPatterns.some((pattern) => pattern.test(normalized))) return true;
+    return normalized.split(/\s+/).length <= 3;
+};
+
+const looksLikeQuestion = (value = '') => {
+    const text = String(value || '').trim().toLowerCase();
+    if (!text) return false;
+    if (text.includes('?')) return true;
+    return /^(what|who|where|when|why|how|do|does|did|is|are|can|could|would|should)\b/.test(text);
+};
+
 const stripHtmlTags = (value = '') => value.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
 
 const decodeDuckDuckGoUrl = (href = '') => {
@@ -183,8 +205,13 @@ export const generateVideoFlow = ai.defineFlow(
                 thinking_line: z.string().optional(),
                 plan: z.string().optional(),
                 question: z.string().optional(),
+                question_items: z.array(z.string()).optional(),
                 chips: z.array(z.string()).optional(),
                 research_note: z.string().optional(),
+                grounding_used: z.boolean().optional(),
+                grounding_query: z.string().optional(),
+                grounding_sources: z.array(z.string()).optional(),
+                clarification_confidence: z.number().optional(),
             }).optional(),
         }),
     },
@@ -213,8 +240,9 @@ export const generateVideoFlow = ai.defineFlow(
         // Helper function for Safe Generation with Fallback
         const safeGenerate = async ({ prompt, context = '', preferredModel = null }) => {
             const envModel = process.env.VERTEX_GEMINI_MODEL_ID;
-            const intentModel = process.env.VERTEX_GEMINI_INTENT_MODEL_ID || 'vertexai/gemini-3-flash-preview';
-            const analysisModel = process.env.VERTEX_GEMINI_ANALYSIS_MODEL_ID || 'vertexai/gemini-3-pro-preview';
+            const defaultFallbackModel = envModel || 'vertexai/gemini-2.0-flash';
+            const intentModel = process.env.VERTEX_GEMINI_INTENT_MODEL_ID || defaultFallbackModel;
+            const analysisModel = process.env.VERTEX_GEMINI_ANALYSIS_MODEL_ID || defaultFallbackModel;
             console.log(`[DEBUG] safeGenerate called.`);
             console.log(`[DEBUG] process.env.VERTEX_GEMINI_MODEL_ID: "${envModel}"`);
             const candidateModels = normalizeModelCandidates(
@@ -272,7 +300,8 @@ export const generateVideoFlow = ai.defineFlow(
 
             // Step 1.5: Decide whether to run grounded web research
             let groundingContext = '';
-                const groundingDecision = await safeGenerate({
+            let groundedResults = [];
+            const groundingDecision = await safeGenerate({
                     prompt: `You are determining if web grounding is needed before proposing a video plan.
 
 User request: "${prompt}"
@@ -306,7 +335,7 @@ Rules:
             }
 
             if (needGrounding && searchQuery) {
-                const groundedResults = await groundedSearch(searchQuery, 4);
+                groundedResults = await groundedSearch(searchQuery, 4);
                 if (groundedResults.length > 0) {
                     groundingContext = groundedResults
                         .map((r, i) => `${i + 1}. ${r.title}\nURL: ${r.url}\nSnippet: ${r.snippet || 'N/A'}`)
@@ -364,14 +393,20 @@ Rules:
         {
           "thinking_line": "short status line under 12 words",
           "plan": "2 short sentences, readable",
-          "question": "single short question",
+          "question": "short lead-in line for questions",
+          "question_items": ["question 1", "question 2", "question 3", "question 4"],
           "chips": ["short option A", "short option B", "Just generate"],
           "research_note": "one short sentence if grounded sources used, otherwise empty string"
         }
 
         Constraints:
+        - Use 2-4 concrete question_items.
+        - Keep question_items under 14 words each.
+        - If brand/topic is uncertain, question_items must include:
+          1) what the business/product is,
+          2) target audience,
+          3) desired tone/style.
         - Keep chips under 6 words each.
-        - Keep question concise and readable.
         `,
                 preferredModel: 'analysis',
             });
@@ -384,14 +419,29 @@ Rules:
             }
             const thinkingLine = String(parsedPlan.thinking_line || 'Built a creative direction.').slice(0, 120);
             const concisePlan = String(parsedPlan.plan || '').trim() || 'I can shape this into a strong video direction.';
-            const conciseQuestion = String(parsedPlan.question || '').trim() || 'Which direction should we take?';
+            let conciseQuestion = String(parsedPlan.question || '').trim() || 'Please confirm these details:';
+            let questionItems = Array.isArray(parsedPlan.question_items)
+                ? parsedPlan.question_items.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 4)
+                : [];
             const rawChips = Array.isArray(parsedPlan.chips) ? parsedPlan.chips : [];
             const compactChip = (value) => String(value || '').trim().split(/\s+/).slice(0, 6).join(' ');
-            const chips = [...new Set(rawChips.map((c) => compactChip(c)).filter(Boolean).slice(0, 2).concat('Just generate'))];
+            let chips = [...new Set(rawChips.map((c) => compactChip(c)).filter(Boolean).slice(0, 2).concat('Just generate'))];
             const researchNote = String(parsedPlan.research_note || '').trim();
+
+            // Force actionable clarifying prompts for vague asks like "create a video".
+            if (isGenericVideoRequest(prompt)) {
+                conciseQuestion = 'Please pick these details so I can generate the right video:';
+                questionItems = [
+                    'What should the video be about?',
+                    'Total length target (up to 30s)?',
+                    'Do you have a reference image/style?',
+                    'Should it include music/audio cues?',
+                ];
+                chips = ['Product ad', 'Cinematic story', 'Just generate'];
+            }
             const composedPlanText = [
                 `**Plan**: ${concisePlan}`,
-                `**Question**: ${conciseQuestion}`,
+                `**Question**: ${conciseQuestion}\n${questionItems.map((item) => `- ${item}`).join('\n')}`,
                 researchNote ? `**Research**: ${researchNote}` : '',
             ].filter(Boolean).join('\n\n');
 
@@ -405,14 +455,94 @@ Rules:
                     thinking_line: thinkingLine,
                     plan: concisePlan,
                     question: conciseQuestion,
+                    question_items: questionItems,
                     chips,
                     research_note: researchNote,
+                    grounding_used: groundedResults.length > 0,
+                    grounding_query: searchQuery,
+                    grounding_sources: groundedResults.map((item) => item.url).slice(0, 4),
                 }
             };
         }
 
         // --- PHASE 2: EXECUTION (Second Turn) ---
         // We have the prompt, the previous plan (optional but good context), and the user's answer.
+
+        const clarificationCheck = await safeGenerate({
+            prompt: `You are validating whether we have enough details to generate a high-quality video without guessing.
+
+Original request: "${prompt}"
+User reply: "${userResponse || ''}"
+Prior plan/context: "${previousPlan || ''}"
+
+Return strict JSON only:
+{
+  "need_clarification": true|false,
+  "confidence": 0.0,
+  "reason": "short reason",
+  "question_lead": "short lead line",
+  "question_items": ["question 1", "question 2", "question 3"],
+  "chips": ["short option A", "short option B", "Just generate"]
+}
+
+Rules:
+- If user reply is mostly another question, set need_clarification=true.
+- If brand/product identity is unclear, set need_clarification=true and ask:
+  1) what the business/product is
+  2) who audience is
+  3) tone/style goal
+- Prefer clarification over assumptions.
+- Keep question_items concrete and short.
+`,
+            preferredModel: 'analysis',
+        });
+
+        let clarification = {};
+        try {
+            clarification = JSON.parse((clarificationCheck.text.match(/\{[\s\S]*\}/) || [null])[0] || '{}');
+        } catch {
+            clarification = {};
+        }
+        const clarificationNeeded =
+            Boolean(clarification.need_clarification) || looksLikeQuestion(userResponse);
+        if (clarificationNeeded) {
+            const questionLead = String(clarification.question_lead || 'Please confirm these details before I generate:').trim();
+            const items = Array.isArray(clarification.question_items)
+                ? clarification.question_items.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 4)
+                : [];
+            const fallbackItems = items.length > 0
+                ? items
+                : [
+                    'What does your business/product do?',
+                    'Who is the target audience?',
+                    'What tone/style should this video use?',
+                ];
+            const compactChip = (value) => String(value || '').trim().split(/\s+/).slice(0, 6).join(' ');
+            const chips = [
+                ...new Set(
+                    (Array.isArray(clarification.chips) ? clarification.chips : [])
+                        .map((item) => compactChip(item))
+                        .filter(Boolean)
+                        .slice(0, 2)
+                        .concat('Just generate')
+                ),
+            ];
+            return {
+                type: 'plan',
+                content: [
+                    `**Plan**: I need a bit more context so the output is accurate and on-brand.`,
+                    `**Question**: ${questionLead}\n${fallbackItems.map((item) => `- ${item}`).join('\n')}`,
+                ].join('\n\n'),
+                metadata: {
+                    thinking_line: String(clarification.reason || 'Request needs more context.').slice(0, 120),
+                    plan: 'I need a bit more context so the output is accurate and on-brand.',
+                    question: questionLead,
+                    question_items: fallbackItems,
+                    chips,
+                    clarification_confidence: Number(clarification.confidence || 0),
+                },
+            };
+        }
 
         // Step 4: Prompt Engineering (Merge all context)
         let smartCameraPlan = '';

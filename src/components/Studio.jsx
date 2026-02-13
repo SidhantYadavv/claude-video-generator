@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import Canvas from './Canvas';
 import BottomBar from './BottomBar';
 import SidebarLeft from './SidebarLeft';
-import { generateVideo, fetchHistory, bootstrapUser, fetchSkills, createShare, uploadReferenceImage, rateVideo, fetchSubscriptionStatus } from '../services/api';
+import { generateVideo, fetchHistory, bootstrapUser, fetchSkills, createShare, uploadReferenceImage, rateVideo, fetchSubscriptionStatus, stitchVideos } from '../services/api';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth, useClerk, UserButton } from '@clerk/clerk-react';
 
@@ -70,6 +70,9 @@ function Studio() {
     const [duration, setDuration] = useState('4s');
     const [resolution, setResolution] = useState('720p');
     const [watermark, setWatermark] = useState(true);
+    const [targetLength, setTargetLength] = useState(8);
+    const [stitchTransition, setStitchTransition] = useState('cut');
+    const [voiceoverMap, setVoiceoverMap] = useState('');
     const { getToken, isSignedIn } = useAuth();
     const { openSignIn } = useClerk();
 
@@ -156,6 +159,57 @@ function Studio() {
         } catch (error) {
             console.warn('Failed to load subscription status:', error);
         }
+    };
+
+    const buildShotDurations = (seconds) => {
+        const total = Math.max(4, Math.min(30, Number(seconds || 8)));
+        const roundedTotal = total % 2 === 0 ? total : total - 1;
+        const allowedDurations = [8, 6, 4];
+        const memo = new Map();
+
+        const solve = (remaining) => {
+            if (remaining === 0) return [];
+            if (remaining < 0) return null;
+            if (memo.has(remaining)) return memo.get(remaining);
+            let best = null;
+            for (const durationValue of allowedDurations) {
+                const next = solve(remaining - durationValue);
+                if (!next) continue;
+                const candidate = [durationValue, ...next];
+                if (!best || candidate.length < best.length) {
+                    best = candidate;
+                }
+            }
+            memo.set(remaining, best);
+            return best;
+        };
+
+        const resolved = solve(roundedTotal);
+        if (resolved && resolved.length > 0) return resolved;
+        return [8];
+    };
+
+    const parseVoiceoverSegments = (value = '') => {
+        return String(value || '')
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .map((line) => {
+                const match = line.match(/^(\d+)\s*-\s*(\d+)\s*[:|-]\s*(.+)$/);
+                if (!match) return null;
+                return {
+                    start: Number(match[1]),
+                    end: Number(match[2]),
+                    text: String(match[3] || '').trim(),
+                };
+            })
+            .filter(Boolean);
+    };
+
+    const resolveVoiceoverForShot = ({ shotStart, shotEnd, segments }) => {
+        if (!Array.isArray(segments) || segments.length === 0) return '';
+        const segment = segments.find((item) => shotStart < item.end && shotEnd > item.start);
+        return segment?.text || '';
     };
 
     const createNewChat = () => {
@@ -250,6 +304,34 @@ function Studio() {
                     getToken,
                 });
 
+                if (preview?.type === 'plan') {
+                    setChats(prev => prev.map(chat => {
+                        if (chat.id !== currentChatId) return chat;
+                        const nextMessages = [...chat.messages];
+                        nextMessages.push({
+                            id: Date.now() + 1,
+                            type: 'agent_plan',
+                            text: [
+                                preview.plan ? `**Plan**: ${preview.plan}` : null,
+                                preview.question
+                                    ? `**Question**: ${preview.question}${Array.isArray(preview.questionItems) && preview.questionItems.length > 0 ? `\n${preview.questionItems.map((item) => `- ${item}`).join('\n')}` : ''}`
+                                    : null,
+                                preview.researchNote ? `**Research**: ${preview.researchNote}` : null,
+                            ].filter(Boolean).join('\n\n') || preview.content,
+                            thinkingLine: preview.thinking || '',
+                            timestamp: toTimestamp(),
+                        });
+                        return { ...chat, messages: nextMessages };
+                    }));
+                    setActivePlan({ originalPrompt: activePlan.originalPrompt, content: preview.content || activePlan.content });
+                    setQuickChips(
+                        Array.isArray(preview.chips) && preview.chips.length > 0
+                            ? preview.chips.slice(0, 3)
+                            : ['Option A', 'Option B', 'Just generate']
+                    );
+                    return;
+                }
+
                 const refinedPromptText = preview?.refinedPrompt || preview?.content?.replace('**Refined Prompt**', '').trim();
                 const refinedMsgId = Date.now() + 1;
                 loadingMsgId = Date.now() + 2;
@@ -287,55 +369,225 @@ function Studio() {
                     'Applying camera plan...',
                     'Rendering your final video...',
                 ]);
+                const totalRequestedSeconds = Math.max(4, Math.min(30, Number(targetLength || parseInt(duration, 10) || 8)));
+                const shotDurations = totalRequestedSeconds > 8 ? buildShotDurations(totalRequestedSeconds) : [totalRequestedSeconds];
+                const voiceoverSegments = parseVoiceoverSegments(voiceoverMap);
+                const basePrompt = refinedPromptText || activePlan.originalPrompt;
 
+                if (shotDurations.length === 1) {
                 const result = await generateVideo({
-                    prompt: activePlan.originalPrompt,
-                    userResponse: inputPrompt,
-                    previousPlan: activePlan.content,
-                    conversationId: currentChatId,
-                    refinedPrompt: refinedPromptText,
-                    model,
-                    ratio,
-                    durationSeconds: parseInt(duration, 10),
-                    resolution,
-                    promptEnhancement: false, // Already enhanced by agent flow
-                    watermark,
-                    skillIds: selectedSkillIds,
-                    customSkillPrompt,
-                    referenceImageUri: referenceImage?.gcsUri,
-                    referenceImageMimeType: referenceImage?.mimeType,
+                        prompt: activePlan.originalPrompt,
+                        userResponse: inputPrompt,
+                        previousPlan: activePlan.content,
+                        conversationId: currentChatId,
+                        refinedPrompt: refinedPromptText,
+                        model,
+                        ratio,
+                        durationSeconds: shotDurations[0],
+                        resolution,
+                        promptEnhancement: false, // Already enhanced by agent flow
+                        watermark,
+                        skillIds: selectedSkillIds,
+                        customSkillPrompt,
+                        referenceImageUri: referenceImage?.gcsUri,
+                        referenceImageMimeType: referenceImage?.mimeType,
                     getToken,
                 });
+                if (result?.type === 'plan') {
+                    setChats(prev => prev.map(chat => {
+                        if (chat.id !== currentChatId) return chat;
+                        const filtered = chat.messages.filter((msg) => msg.id !== loadingMsgId);
+                        filtered.push({
+                            id: Date.now() + 3,
+                            type: 'agent_plan',
+                            text: [
+                                result.plan ? `**Plan**: ${result.plan}` : null,
+                                result.question
+                                    ? `**Question**: ${result.question}${Array.isArray(result.questionItems) && result.questionItems.length > 0 ? `\n${result.questionItems.map((item) => `- ${item}`).join('\n')}` : ''}`
+                                    : null,
+                                result.researchNote ? `**Research**: ${result.researchNote}` : null,
+                            ].filter(Boolean).join('\n\n') || result.content,
+                            thinkingLine: result.thinking || '',
+                            timestamp: toTimestamp(),
+                        });
+                        return { ...chat, messages: filtered };
+                    }));
+                    setActivePlan({ originalPrompt: activePlan.originalPrompt, content: result.content || activePlan.content });
+                    setQuickChips(
+                        Array.isArray(result.chips) && result.chips.length > 0
+                            ? result.chips.slice(0, 3)
+                            : ['Option A', 'Option B', 'Just generate']
+                    );
+                    return;
+                }
                 const playableVideoUrl = await resolvePlayableVideoUrl(result.videoUrl);
 
-                // Update Loading Msg with Video Result
-                setChats(prev => prev.map(chat => {
-                    if (chat.id === currentChatId) {
-                        return {
-                            ...chat,
-                            messages: chat.messages.map(msg =>
-                                msg.id === loadingMsgId
-                                    ? {
-                                        ...msg,
-                                        isGenerating: false,
-                                        requestId: result.requestId,
-                                        rating: result.rating ?? null,
-                                        videoUrl: playableVideoUrl,
-                                        videoSourceUri: result.videoSourceUri,
-                                        imageUrl: result.imageUrl,
-                                        generatedText: result.generatedText || { title: result.title, description: result.description },
-                                        refinedPrompt: refinedPromptText || '',
-                                        generationTimeline: [
-                                            ...(msg.generationTimeline || []),
-                                            createGenerationState('Video generated successfully.', 'success'),
-                                        ],
-                                    }
-                                    : msg
-                            )
-                        };
+                    // Update Loading Msg with Video Result
+                    setChats(prev => prev.map(chat => {
+                        if (chat.id === currentChatId) {
+                            return {
+                                ...chat,
+                                messages: chat.messages.map(msg =>
+                                    msg.id === loadingMsgId
+                                        ? {
+                                            ...msg,
+                                            isGenerating: false,
+                                            requestId: result.requestId,
+                                            rating: result.rating ?? null,
+                                            videoUrl: playableVideoUrl,
+                                            videoSourceUri: result.videoSourceUri,
+                                            imageUrl: result.imageUrl,
+                                            generatedText: result.generatedText || { title: result.title, description: result.description },
+                                            refinedPrompt: refinedPromptText || '',
+                                            generationTimeline: [
+                                                ...(msg.generationTimeline || []),
+                                                createGenerationState('Video generated successfully.', 'success'),
+                                            ],
+                                        }
+                                        : msg
+                                )
+                            };
+                        }
+                        return chat;
+                    }));
+                } else {
+                    appendGenerationState(currentChatId, loadingMsgId, `Batch queue started (${shotDurations.length} shots).`, 'running');
+                    const shots = [];
+                    let shotStart = 0;
+                    for (let i = 0; i < shotDurations.length; i += 1) {
+                        const shotDuration = shotDurations[i];
+                        const shotEnd = shotStart + shotDuration;
+                        const beat = resolveVoiceoverForShot({ shotStart, shotEnd, segments: voiceoverSegments });
+                        const shotPrompt = [
+                            `Shot ${i + 1}/${shotDurations.length}.`,
+                            basePrompt,
+                            `Keep continuity with same characters, styling, and lighting.`,
+                            beat ? `Voiceover beat: ${beat}` : '',
+                        ].filter(Boolean).join('\n');
+                        shots.push({
+                            index: i + 1,
+                            durationSeconds: shotDuration,
+                            prompt: shotPrompt,
+                            status: 'queued',
+                            videoUrl: null,
+                            videoSourceUri: null,
+                            error: null,
+                        });
+                        shotStart = shotEnd;
                     }
-                    return chat;
-                }));
+                    updateMessageById(currentChatId, loadingMsgId, (msg) => ({
+                        ...msg,
+                        targetLengthSeconds: totalRequestedSeconds,
+                        stitchTransition,
+                        voiceoverMap,
+                        shots,
+                        batchProgress: { total: shots.length, completed: 0, failed: 0 },
+                    }));
+
+                    const generationTasks = shots.map((shot) => (async () => {
+                        updateMessageById(currentChatId, loadingMsgId, (msg) => ({
+                            ...msg,
+                            shots: (msg.shots || []).map((item) => (item.index === shot.index ? { ...item, status: 'running' } : item)),
+                        }));
+                        try {
+                            const shotResult = await generateVideo({
+                                prompt: activePlan.originalPrompt,
+                                userResponse: `Generate only shot ${shot.index}/${shotDurations.length}. ${inputPrompt}`,
+                                previousPlan: activePlan.content,
+                                conversationId: currentChatId,
+                                refinedPrompt: shot.prompt,
+                                model,
+                                ratio,
+                                durationSeconds: shot.durationSeconds,
+                                resolution,
+                                promptEnhancement: false,
+                                watermark,
+                                skillIds: selectedSkillIds,
+                                customSkillPrompt,
+                                referenceImageUri: referenceImage?.gcsUri,
+                                referenceImageMimeType: referenceImage?.mimeType,
+                                getToken,
+                            });
+                            const playableUrl = await resolvePlayableVideoUrl(shotResult.videoUrl);
+                            updateMessageById(currentChatId, loadingMsgId, (msg) => {
+                                const nextShots = (msg.shots || []).map((item) => (
+                                    item.index === shot.index
+                                        ? {
+                                            ...item,
+                                            status: 'done',
+                                            requestId: shotResult.requestId,
+                                            videoUrl: playableUrl,
+                                            videoSourceUri: shotResult.videoSourceUri,
+                                            error: null,
+                                        }
+                                        : item
+                                ));
+                                const completed = nextShots.filter((item) => item.status === 'done').length;
+                                const failed = nextShots.filter((item) => item.status === 'failed').length;
+                                return {
+                                    ...msg,
+                                    shots: nextShots,
+                                    batchProgress: { total: nextShots.length, completed, failed },
+                                };
+                            });
+                            return {
+                                ...shot,
+                                status: 'done',
+                                requestId: shotResult.requestId,
+                                videoUrl: playableUrl,
+                                videoSourceUri: shotResult.videoSourceUri,
+                            };
+                        } catch (shotError) {
+                            updateMessageById(currentChatId, loadingMsgId, (msg) => {
+                                const nextShots = (msg.shots || []).map((item) => (
+                                    item.index === shot.index
+                                        ? {
+                                            ...item,
+                                            status: 'failed',
+                                            error: shotError?.message || 'Shot failed',
+                                        }
+                                        : item
+                                ));
+                                const completed = nextShots.filter((item) => item.status === 'done').length;
+                                const failed = nextShots.filter((item) => item.status === 'failed').length;
+                                return {
+                                    ...msg,
+                                    shots: nextShots,
+                                    batchProgress: { total: nextShots.length, completed, failed },
+                                };
+                            });
+                            return {
+                                ...shot,
+                                status: 'failed',
+                                error: shotError?.message || 'Shot failed',
+                            };
+                        }
+                    })());
+
+                    const resolvedShots = await Promise.all(generationTasks);
+                    const completedShots = resolvedShots.filter((shot) => shot.status === 'done' && shot.videoSourceUri);
+                    if (completedShots.length !== shotDurations.length) {
+                        throw new Error('One or more shots failed. Use "Regenerate shot" to retry specific clips.');
+                    }
+                    appendGenerationState(currentChatId, loadingMsgId, `Stitching ${completedShots.length} shots (${stitchTransition}).`, 'running');
+                    const stitched = await stitchVideos({
+                        videoUris: completedShots.map((shot) => shot.videoSourceUri),
+                        transition: stitchTransition,
+                        getToken,
+                    });
+                    const stitchedPlayableUrl = await resolvePlayableVideoUrl(stitched.videoUrl);
+                    updateMessageById(currentChatId, loadingMsgId, (msg) => ({
+                        ...msg,
+                        isGenerating: false,
+                        videoUrl: stitchedPlayableUrl,
+                        videoSourceUri: stitched.stitchedUri,
+                        generatedText: { title: `Auto-stitched ${totalRequestedSeconds}s video`, description: `Transition: ${stitchTransition}` },
+                        generationTimeline: [
+                            ...(msg.generationTimeline || []),
+                            createGenerationState(`Stitched ${completedShots.length} shots into final video.`, 'success'),
+                        ],
+                    }));
+                }
                 // Reset Plan
                 setActivePlan(null);
                 upsertPromptTemplate({
@@ -392,6 +644,7 @@ function Studio() {
             imageUrl: null,
             generatedText: null,
             ratio,
+            targetLengthSeconds: Math.max(4, Math.min(30, Number(targetLength || 8))),
             variantGroupKey: normalizeVariantGroupKey(inputPrompt),
             generationTimeline: [createGenerationState('Understanding your request...', 'running')],
             timestamp: toTimestamp()
@@ -423,7 +676,7 @@ function Studio() {
                 conversationId: currentChatId,
                 model,
                 ratio,
-                durationSeconds: parseInt(duration, 10),
+                durationSeconds: Math.min(8, Math.max(4, Number(targetLength || parseInt(duration, 10) || 8))),
                 resolution,
                 promptEnhancement: false,
                 watermark,
@@ -743,6 +996,8 @@ function Studio() {
         try {
             const result = await generateVideo({
                 prompt: basePrompt || baseRefinedPrompt,
+                userResponse: 'Generate a distinct variant using the same prompt context.',
+                previousPlan: 'Variant generation request',
                 refinedPrompt: baseRefinedPrompt || undefined,
                 conversationId: currentChatId,
                 model,
@@ -793,6 +1048,113 @@ function Studio() {
             }));
         } finally {
             stopTicker();
+            setIsGenerating(false);
+            refreshSubscriptionUsage();
+        }
+    };
+
+    const handleRegenerateShot = async ({ messageId, shotIndex }) => {
+        const targetMessage = findCurrentMessageById(messageId);
+        const targetShot = (targetMessage?.shots || []).find((shot) => Number(shot.index) === Number(shotIndex));
+        if (!targetMessage || !targetShot || isGenerating) return;
+
+        setIsGenerating(true);
+        updateMessageById(currentChatId, messageId, (message) => ({
+            ...message,
+            isGenerating: true,
+            shots: (message.shots || []).map((shot) =>
+                Number(shot.index) === Number(shotIndex) ? { ...shot, status: 'running', error: null } : shot
+            ),
+        }));
+        appendGenerationState(currentChatId, messageId, `Regenerating shot ${shotIndex}...`, 'running');
+
+        try {
+            const shotResult = await generateVideo({
+                prompt: targetMessage.prompt || '',
+                userResponse: `Regenerate shot ${shotIndex} with a fresh take.`,
+                previousPlan: 'Shot regeneration request',
+                refinedPrompt: targetShot.prompt,
+                conversationId: currentChatId,
+                model,
+                ratio,
+                durationSeconds: Number(targetShot.durationSeconds || 8),
+                resolution,
+                promptEnhancement: false,
+                watermark,
+                skillIds: selectedSkillIds,
+                customSkillPrompt,
+                referenceImageUri: referenceImage?.gcsUri,
+                referenceImageMimeType: referenceImage?.mimeType,
+                getToken,
+            });
+            const playableUrl = await resolvePlayableVideoUrl(shotResult.videoUrl);
+            let finishedShots = [];
+            updateMessageById(currentChatId, messageId, (message) => {
+                const nextShots = (message.shots || []).map((shot) =>
+                    Number(shot.index) === Number(shotIndex)
+                        ? {
+                            ...shot,
+                            status: 'done',
+                            requestId: shotResult.requestId,
+                            videoUrl: playableUrl,
+                            videoSourceUri: shotResult.videoSourceUri,
+                            error: null,
+                        }
+                        : shot
+                );
+                finishedShots = nextShots.filter((shot) => shot.status === 'done' && shot.videoSourceUri);
+                const failed = nextShots.filter((shot) => shot.status === 'failed').length;
+                return {
+                    ...message,
+                    shots: nextShots,
+                    batchProgress: { total: nextShots.length, completed: finishedShots.length, failed },
+                };
+            });
+
+            const allShots = (targetMessage.shots || []).length;
+            if (finishedShots.length === allShots && allShots > 1) {
+                appendGenerationState(currentChatId, messageId, `Re-stitching ${allShots} shots...`, 'running');
+                const stitched = await stitchVideos({
+                    videoUris: finishedShots.map((shot) => shot.videoSourceUri),
+                    transition: targetMessage.stitchTransition || stitchTransition,
+                    getToken,
+                });
+                const stitchedPlayableUrl = await resolvePlayableVideoUrl(stitched.videoUrl);
+                updateMessageById(currentChatId, messageId, (message) => ({
+                    ...message,
+                    isGenerating: false,
+                    videoUrl: stitchedPlayableUrl,
+                    videoSourceUri: stitched.stitchedUri,
+                    generationTimeline: [
+                        ...(message.generationTimeline || []),
+                        createGenerationState(`Shot ${shotIndex} regenerated and stitched.`, 'success'),
+                    ],
+                }));
+            } else {
+                updateMessageById(currentChatId, messageId, (message) => ({
+                    ...message,
+                    isGenerating: false,
+                    generationTimeline: [
+                        ...(message.generationTimeline || []),
+                        createGenerationState(`Shot ${shotIndex} regenerated.`, 'success'),
+                    ],
+                }));
+            }
+        } catch (error) {
+            updateMessageById(currentChatId, messageId, (message) => ({
+                ...message,
+                isGenerating: false,
+                shots: (message.shots || []).map((shot) =>
+                    Number(shot.index) === Number(shotIndex)
+                        ? { ...shot, status: 'failed', error: error?.message || 'Shot regeneration failed.' }
+                        : shot
+                ),
+                generationTimeline: [
+                    ...(message.generationTimeline || []),
+                    createGenerationState(`Shot ${shotIndex} regeneration failed.`, 'error'),
+                ],
+            }));
+        } finally {
             setIsGenerating(false);
             refreshSubscriptionUsage();
         }
@@ -1069,6 +1431,7 @@ function Studio() {
                         onRateVideo={handleRateVideo}
                         onVideoAction={handleVideoAction}
                         onCreateVariant={handleCreateVariant}
+                        onRegenerateShot={handleRegenerateShot}
                     />
                 </div>
                 {activePlan && quickChips.length > 0 && (
@@ -1092,6 +1455,9 @@ function Studio() {
                     model={model} setModel={setModel}
                     ratio={ratio} setRatio={setRatio}
                     duration={duration} setDuration={setDuration}
+                    targetLength={targetLength} setTargetLength={setTargetLength}
+                    stitchTransition={stitchTransition} setStitchTransition={setStitchTransition}
+                    voiceoverMap={voiceoverMap} setVoiceoverMap={setVoiceoverMap}
                     resolution={resolution} setResolution={setResolution}
                     watermark={watermark} setWatermark={setWatermark}
                     isGenerating={isGenerating}

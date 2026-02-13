@@ -7,6 +7,8 @@ import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import os from 'os';
+import { spawn } from 'child_process';
 import {
   addAgentMemoryEntry,
   checkGenerateAllowed,
@@ -83,6 +85,73 @@ const parseDataUrl = (value = '') => {
   return {
     mimeType: match[1],
     buffer: Buffer.from(match[2], 'base64'),
+  };
+};
+
+const runCommand = (command, args) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(command, args);
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += String(chunk || '');
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += String(chunk || '');
+    });
+    child.on('error', (error) => {
+      if (error?.code === 'ENOENT') {
+        reject(
+          new Error(
+            `${command} is not installed on this server. Install ffmpeg/ffprobe and restart backend.`
+          )
+        );
+        return;
+      }
+      reject(error);
+    });
+    child.on('close', (code) => {
+      if (code === 0) {
+        resolve({ stdout, stderr });
+        return;
+      }
+      reject(new Error(`${command} exited with code ${code}: ${stderr || stdout}`));
+    });
+  });
+
+const ffprobeDuration = async (filePath) => {
+  const { stdout } = await runCommand('ffprobe', [
+    '-v',
+    'error',
+    '-show_entries',
+    'format=duration',
+    '-of',
+    'default=noprint_wrappers=1:nokey=1',
+    filePath,
+  ]);
+  const value = Number(String(stdout || '').trim());
+  return Number.isFinite(value) ? value : 0;
+};
+
+const toStitchedObjectPath = (userId) =>
+  `stitched-videos/${userId}/${Date.now()}-${randomUUID()}.mp4`;
+
+const buildTransitionFilter = ({ transition, clipCount, durations }) => {
+  const transitionName = transition === 'dissolve' ? 'dissolve' : 'fade';
+  const transitionDuration = 0.35;
+  const lines = [];
+  for (let i = 0; i < clipCount; i += 1) {
+    lines.push(`[${i}:v]settb=AVTB,format=yuv420p[v${i}]`);
+  }
+  let runningOffset = Math.max(0.1, (durations[0] || 0) - transitionDuration);
+  lines.push(`[v0][v1]xfade=transition=${transitionName}:duration=${transitionDuration}:offset=${runningOffset}[vx1]`);
+  for (let i = 2; i < clipCount; i += 1) {
+    runningOffset += Math.max(0.1, (durations[i - 1] || 0) - transitionDuration);
+    lines.push(`[vx${i - 1}][v${i}]xfade=transition=${transitionName}:duration=${transitionDuration}:offset=${runningOffset}[vx${i}]`);
+  }
+  return {
+    filter: lines.join(';'),
+    outputLabel: `[vx${clipCount - 1}]`,
   };
 };
 
@@ -466,6 +535,115 @@ app.post('/api/upload-reference-image', requireApiAuth, async (req, res) => {
   }
 });
 
+app.post('/api/stitch', requireApiAuth, async (req, res) => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'veo-stitch-'));
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+    const transition = String(req.body?.transition || 'cut').toLowerCase();
+    const allowedTransitions = new Set(['cut', 'dissolve', 'fade']);
+    const selectedTransition = allowedTransitions.has(transition) ? transition : 'cut';
+    const videoUris = Array.isArray(req.body?.videoUris)
+      ? req.body.videoUris.map((item) => String(item || '')).filter((item) => item.startsWith('gs://'))
+      : [];
+    if (videoUris.length < 2) {
+      res.status(400).send('At least two videoUris are required for stitching.');
+      return;
+    }
+
+    const localFiles = [];
+    for (let i = 0; i < videoUris.length; i += 1) {
+      const parsed = parseGcsUri(videoUris[i]);
+      if (!parsed) continue;
+      const localPath = path.join(tempDir, `clip-${String(i + 1).padStart(2, '0')}.mp4`);
+      await storage.bucket(parsed.bucketName).file(parsed.objectPath).download({ destination: localPath });
+      localFiles.push(localPath);
+    }
+    if (localFiles.length < 2) {
+      res.status(400).send('Unable to resolve enough clips for stitching.');
+      return;
+    }
+
+    const outputPath = path.join(tempDir, `stitched-${randomUUID()}.mp4`);
+    if (selectedTransition === 'cut') {
+      const concatListPath = path.join(tempDir, 'concat-list.txt');
+      const content = localFiles.map((filePath) => `file '${filePath.replace(/'/g, "'\\''")}'`).join('\n');
+      await fs.writeFile(concatListPath, content, 'utf8');
+      await runCommand('ffmpeg', [
+        '-y',
+        '-f',
+        'concat',
+        '-safe',
+        '0',
+        '-i',
+        concatListPath,
+        '-c',
+        'copy',
+        outputPath,
+      ]);
+    } else {
+      const durations = [];
+      for (const filePath of localFiles) {
+        durations.push(await ffprobeDuration(filePath));
+      }
+      const transitionFilter = buildTransitionFilter({
+        transition: selectedTransition,
+        clipCount: localFiles.length,
+        durations,
+      });
+      const args = ['-y'];
+      for (const filePath of localFiles) {
+        args.push('-i', filePath);
+      }
+      args.push(
+        '-filter_complex',
+        transitionFilter.filter,
+        '-map',
+        transitionFilter.outputLabel,
+        '-an',
+        '-c:v',
+        'libx264',
+        '-pix_fmt',
+        'yuv420p',
+        outputPath
+      );
+      await runCommand('ffmpeg', args);
+    }
+
+    const bucketName = parseBucketFromOutputUri();
+    if (!bucketName) {
+      res.status(500).send('Missing VERTEX_OUTPUT_GCS_URI bucket configuration');
+      return;
+    }
+    const stitchedObjectPath = toStitchedObjectPath(userId);
+    const destination = storage.bucket(bucketName).file(stitchedObjectPath);
+    const stitchedBuffer = await fs.readFile(outputPath);
+    await destination.save(stitchedBuffer, {
+      contentType: 'video/mp4',
+      resumable: false,
+    });
+    const stitchedUri = `gs://${bucketName}/${stitchedObjectPath}`;
+    const apiBaseUrl = buildApiBaseUrl(req);
+    res.json({
+      stitchedUri,
+      videoUrl: `${apiBaseUrl}/api/video-file?gcsUri=${encodeURIComponent(stitchedUri)}`,
+      transition: selectedTransition,
+    });
+  } catch (error) {
+    console.error('Stitch error:', error);
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to stitch videos',
+      category: 'stitching',
+      retryable: true,
+    });
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
 app.get('/api/reference-image-file', requireApiAuth, async (req, res) => {
   try {
     const gcsUri = String(req.query.gcsUri || '');
@@ -829,8 +1007,15 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         thinking: result?.metadata?.thinking_line || 'Built a quick creative plan.',
         plan: result?.metadata?.plan || '',
         question: result?.metadata?.question || '',
+        questionItems: Array.isArray(result?.metadata?.question_items) ? result.metadata.question_items : [],
         chips: Array.isArray(result?.metadata?.chips) ? result.metadata.chips : [],
         researchNote: result?.metadata?.research_note || '',
+        grounding: {
+          used: Boolean(result?.metadata?.grounding_used),
+          query: result?.metadata?.grounding_query || '',
+          sources: Array.isArray(result?.metadata?.grounding_sources) ? result.metadata.grounding_sources : [],
+          confidence: typeof result?.metadata?.clarification_confidence === 'number' ? result.metadata.clarification_confidence : null,
+        },
         requestId // meaningful only if we track this intermediate state
       });
       return;

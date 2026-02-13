@@ -5,6 +5,9 @@ const BottomBar = ({
     model, setModel,
     ratio, setRatio,
     duration, setDuration,
+    targetLength, setTargetLength,
+    stitchTransition, setStitchTransition,
+    voiceoverMap, setVoiceoverMap,
     resolution, setResolution,
     watermark, setWatermark,
     isGenerating, onGenerate,
@@ -169,20 +172,47 @@ const BottomBar = ({
                                                     ))}
                                                 </div>
                                             </div>
-                                            {/* Duration */}
+                                            {/* Target Length */}
                                             <div>
-                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Duration: {duration}</label>
+                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Target Length: {targetLength}s</label>
                                                 <input
-                                                    type="range" min="4" max="8" step="2"
+                                                    type="range" min="4" max="30" step="2"
                                                     className="w-full accent-brand-accent h-1 bg-gray-700 rounded-lg appearance-none cursor-pointer"
-                                                    value={parseInt(duration)}
-                                                    onChange={(e) => setDuration(`${e.target.value}s`)}
+                                                    value={Number(targetLength || 8)}
+                                                    onChange={(e) => {
+                                                        const rawValue = Number(e.target.value || 8);
+                                                        const value = rawValue % 2 === 0 ? rawValue : rawValue - 1;
+                                                        if (setTargetLength) setTargetLength(value);
+                                                        if (setDuration) setDuration(`${Math.min(8, value)}s`);
+                                                    }}
                                                 />
                                                 <div className="mt-1 flex justify-between text-[10px] text-gray-500">
                                                     <span>4s</span>
-                                                    <span>6s</span>
-                                                    <span>8s</span>
+                                                    <span>30s</span>
                                                 </div>
+                                            </div>
+                                            <div>
+                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Stitch Transition</label>
+                                                <div className="flex gap-2 text-xs">
+                                                    {['cut', 'dissolve', 'fade'].map((option) => (
+                                                        <button
+                                                            key={option}
+                                                            onClick={() => setStitchTransition && setStitchTransition(option)}
+                                                            className={`px-2 py-1 rounded ${stitchTransition === option ? 'bg-brand-accent text-white' : 'bg-gray-700 text-gray-300'}`}
+                                                        >
+                                                            {option}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                            <div>
+                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Voiceover Timing Map</label>
+                                                <textarea
+                                                    value={voiceoverMap || ''}
+                                                    onChange={(e) => setVoiceoverMap && setVoiceoverMap(e.target.value)}
+                                                    className="w-full bg-brand-dark border border-gray-600 rounded p-1.5 text-xs text-white outline-none min-h-16"
+                                                    placeholder={"0-8: Hook line\n8-16: Product proof\n16-24: CTA build\n24-30: Final CTA"}
+                                                />
                                             </div>
                                             {/* Resolution */}
                                             <div>
@@ -294,6 +324,10 @@ const BottomBar = ({
                 <span>{selectedModel.label}</span>
                 <span className="mx-2">•</span>
                 <span>{ratio}</span>
+                <span className="mx-2">•</span>
+                <span>{targetLength}s</span>
+                <span className="mx-2">•</span>
+                <span>{stitchTransition}</span>
             </div>
         </div>
     );

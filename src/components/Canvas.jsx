@@ -1,16 +1,30 @@
 import React, { useEffect, useRef } from 'react';
 
-const parsePlanAndQuestion = (text = '') => {
-    const match = text.match(/\*\*Plan\*\*:\s*([\s\S]*?)\n+\s*\*\*Question\*\*:\s*([\s\S]*)/i);
-    if (match) {
-        return {
-            plan: match[1].trim(),
-            question: match[2].trim(),
-        };
-    }
+const parseAgentPlanSections = (text = '') => {
+    const raw = String(text || '');
+    const planMatch = raw.match(/\*\*Plan\*\*:\s*([\s\S]*?)(?=\n+\s*\*\*Question\*\*:|\n+\s*\*\*Research\*\*:|$)/i);
+    const questionMatch = raw.match(/\*\*Question\*\*:\s*([\s\S]*?)(?=\n+\s*\*\*Research\*\*:|$)/i);
+    const researchMatch = raw.match(/\*\*Research\*\*:\s*([\s\S]*)$/i);
+
+    const questionText = (questionMatch?.[1] || '').trim();
+    const extractedList = questionText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => /^[-*•]\s+/.test(line))
+        .map((line) => line.replace(/^[-*•]\s+/, '').trim());
+    const inlineList = extractedList.length === 0
+        ? questionText
+            .replace(/^Please pick these details so I can generate the right video:\s*/i, '')
+            .split(/\s*-\s+/)
+            .map((item) => item.trim())
+            .filter(Boolean)
+        : extractedList;
+
     return {
-        plan: text.trim(),
-        question: '',
+        plan: (planMatch?.[1] || raw).trim(),
+        questionLead: questionText.replace(/\n/g, ' ').replace(/\s*-\s+.+$/, '').trim(),
+        questionItems: inlineList,
+        research: (researchMatch?.[1] || '').trim(),
     };
 };
 
@@ -40,7 +54,7 @@ const errorCategoryHelp = {
     unknown: 'Unexpected error. Retry and check backend logs.',
 };
 
-const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = false, onRateVideo, onVideoAction, onCreateVariant }) => {
+const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = false, onRateVideo, onVideoAction, onCreateVariant, onRegenerateShot }) => {
     const scrollRef = useRef(null);
 
     // Auto-scroll to bottom of messages
@@ -51,7 +65,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                 behavior: 'smooth'
             });
         }
-    }, [messages]);
+    }, [messages.length]);
 
     if (isHistoryLoading) {
         return (
@@ -91,10 +105,10 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                 {messages.map((msg, index) => {
                     // 1. AGENT PLAN (Text)
                     if (msg.type === 'agent_plan') {
-                        const parsed = parsePlanAndQuestion(msg.text);
+                        const parsed = parseAgentPlanSections(msg.text);
                         return (
                             <div key={msg.id} className="group animate-in fade-in slide-in-from-bottom-8 duration-700 ease-out flex w-full justify-start">
-                                <div className="max-w-2xl bg-gray-900/80 border border-gray-700/50 backdrop-blur-md rounded-2xl p-6 shadow-xl">
+                                <div className="max-w-3xl bg-gray-900/80 border border-gray-700/50 backdrop-blur-md rounded-2xl p-6 shadow-xl">
                                     <div className="flex items-center gap-3 mb-3">
                                         <div className="w-8 h-8 rounded-full bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center text-xs shadow-lg">
                                             🤖
@@ -110,18 +124,33 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                 {msg.thinkingLine}
                                             </div>
                                         )}
-                                        <div>
+                                        <div className="rounded-xl border border-emerald-400/20 bg-emerald-950/25 p-4">
                                             <p className="text-[11px] uppercase tracking-wider text-emerald-300/90 font-semibold mb-1.5">Plan</p>
-                                            <p className="text-gray-200 text-lg leading-8 font-normal">
+                                            <p className="text-gray-100 text-base leading-7 font-medium">
                                                 {parsed.plan}
                                             </p>
                                         </div>
-                                        {parsed.question && (
-                                            <div>
-                                                <p className="text-[11px] uppercase tracking-wider text-sky-300/90 font-semibold mb-1.5">Question</p>
-                                                <p className="text-gray-100 text-lg leading-8 font-medium">
-                                                    {parsed.question}
-                                                </p>
+                                        {(parsed.questionLead || parsed.questionItems.length > 0) && (
+                                            <div className="rounded-xl border border-sky-400/20 bg-sky-950/25 p-4">
+                                                <p className="text-[11px] uppercase tracking-wider text-sky-300/90 font-semibold mb-2">Questions</p>
+                                                {parsed.questionLead && (
+                                                    <p className="text-sky-100 text-sm leading-6 mb-2">
+                                                        {parsed.questionLead}
+                                                    </p>
+                                                )}
+                                                <ul className="list-disc pl-5 space-y-1.5">
+                                                    {parsed.questionItems.map((item, idx) => (
+                                                        <li key={`${msg.id}-q-${idx}`} className="text-gray-100 text-sm leading-6">
+                                                            {item}
+                                                        </li>
+                                                    ))}
+                                                </ul>
+                                            </div>
+                                        )}
+                                        {parsed.research && (
+                                            <div className="rounded-xl border border-violet-400/20 bg-violet-950/25 p-4">
+                                                <p className="text-[11px] uppercase tracking-wider text-violet-300/90 font-semibold mb-1.5">Research</p>
+                                                <p className="text-violet-100 text-sm leading-6">{parsed.research}</p>
                                             </div>
                                         )}
                                     </div>
@@ -188,13 +217,6 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                         !isIntentPlanningPhase &&
                         (msg.isGenerating || msg.imageUrl || msg.videoUrl || msg.error)
                     );
-                    const promptUsed = (msg.refinedPrompt || msg.prompt || '').trim();
-                    const hasAdjacentRefinedPrompt = Boolean(
-                        messages[index - 1]?.type === 'refined_prompt' ||
-                        messages[index + 1]?.type === 'refined_prompt'
-                    );
-                    const showPromptUsed = Boolean(showMediaFrame && promptUsed && !hasAdjacentRefinedPrompt);
-                    const promptUsedBlocks = parsePromptBlocks(promptUsed);
                     const headerPrompt = msg.prompt === 'Generating final video...' ? 'Final video generation' : msg.prompt;
                     const generationTimeline = Array.isArray(msg.generationTimeline) ? msg.generationTimeline : [];
                     const variantPeers = msg.variantGroupKey
@@ -235,40 +257,6 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                 </div>
                             </div>
 
-                            {showPromptUsed && (
-                                <div className="mb-3 mx-auto max-w-3xl p-4 rounded-xl border border-indigo-400/25 bg-gradient-to-br from-indigo-950/40 to-slate-950/40">
-                                    <div className="flex items-center justify-between mb-2">
-                                        <p className="text-[10px] uppercase tracking-wider text-indigo-200/90 font-semibold">Prompt Used</p>
-                                        <span className="text-[10px] text-indigo-200/60">Exact input to generation</span>
-                                    </div>
-                                    <div className="space-y-3 max-h-56 overflow-auto pr-1">
-                                        {promptUsedBlocks.map((block, idx) => (
-                                            <div key={`${msg.id}-prompt-used-${idx}`} className="rounded-lg border border-indigo-300/15 bg-black/20 p-2.5">
-                                                {block.heading && (
-                                                    <p className="text-[10px] uppercase tracking-wide text-indigo-200 font-semibold mb-1">
-                                                        {block.heading}
-                                                    </p>
-                                                )}
-                                                <p className="text-indigo-100 text-xs leading-5 whitespace-pre-wrap">
-                                                    {block.body}
-                                                </p>
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
-
-                            {isIntentPlanningPhase && (
-                                <div className="mx-11 mt-1 max-w-2xl rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3">
-                                    <p className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold mb-1">
-                                        Processing
-                                    </p>
-                                    <p className="text-sm text-gray-200">
-                                        {msg.statusText || 'Understanding your request...'}
-                                    </p>
-                                </div>
-                            )}
-
                             {generationTimeline.length > 0 && (
                                 <div className="mx-11 mt-2 max-w-2xl rounded-xl border border-white/10 bg-black/20 px-4 py-3">
                                     <p className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold mb-2">Generation Timeline</p>
@@ -279,6 +267,33 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                     {step.label}
                                                 </span>
                                                 <span className="text-gray-500">{step.timestamp}</span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
+                            {Array.isArray(msg.shots) && msg.shots.length > 0 && (
+                                <div className="mx-11 mt-2 max-w-2xl rounded-xl border border-white/10 bg-black/20 px-4 py-3">
+                                    <div className="flex items-center justify-between mb-2">
+                                        <p className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold">Batch Queue</p>
+                                        <p className="text-[11px] text-gray-400">
+                                            {msg.batchProgress?.completed || 0}/{msg.batchProgress?.total || msg.shots.length} complete
+                                        </p>
+                                    </div>
+                                    <div className="space-y-2">
+                                        {msg.shots.map((shot) => (
+                                            <div key={`${msg.id}-shot-${shot.index}`} className="rounded-lg border border-white/10 bg-black/25 px-3 py-2">
+                                                <div className="flex items-center justify-between gap-3">
+                                                    <p className="text-xs text-gray-200">Shot {shot.index} • {shot.durationSeconds}s • {shot.status}</p>
+                                                    <button
+                                                        onClick={() => onRegenerateShot && onRegenerateShot({ messageId: msg.id, shotIndex: shot.index })}
+                                                        className="rounded-full border border-indigo-300/40 px-2.5 py-1 text-[10px] text-indigo-200 hover:bg-indigo-900/30"
+                                                    >
+                                                        Regenerate Shot
+                                                    </button>
+                                                </div>
+                                                {shot.error && <p className="mt-1 text-[11px] text-red-300">{shot.error}</p>}
                                             </div>
                                         ))}
                                     </div>
@@ -361,13 +376,6 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                     <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" />
                                                 </svg>
                                             </button>
-                                            {msg.generatedText && (
-                                                <div className="absolute bottom-4 left-4 right-4 p-3 z-20 pointer-events-none bg-black/40 backdrop-blur-md rounded-lg opacity-0 group-hover/video:opacity-100 transition-opacity duration-500 border border-white/5">
-                                                    <p className="text-white text-xs font-medium leading-snug">
-                                                        {msg.generatedText.description}
-                                                    </p>
-                                                </div>
-                                            )}
                                         </div>
                                     ) : msg.error ? (
                                         <div className="absolute inset-0 flex flex-col items-center justify-center bg-red-950/20 text-center p-6">
@@ -382,7 +390,6 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                 <div className="mt-3 mx-auto max-w-3xl flex flex-wrap items-center justify-end gap-2">
                                     <button onClick={() => onCreateVariant && onCreateVariant({ messageId: msg.id })} className="rounded-full border border-indigo-300/40 bg-indigo-900/30 px-3 py-1 text-xs text-indigo-100 hover:bg-indigo-800/40">Variant</button>
                                     <button onClick={() => onVideoAction && onVideoAction({ action: 'save_template', messageId: msg.id })} className="rounded-full border border-emerald-300/40 bg-emerald-900/20 px-3 py-1 text-xs text-emerald-100 hover:bg-emerald-800/30">Save Template</button>
-                                    <button onClick={() => onVideoAction && onVideoAction({ action: 'duplicate', messageId: msg.id })} className="rounded-full border border-white/20 px-3 py-1 text-xs text-gray-100 hover:bg-white/10">Duplicate</button>
                                     <button onClick={() => onVideoAction && onVideoAction({ action: 'rename', messageId: msg.id })} className="rounded-full border border-white/20 px-3 py-1 text-xs text-gray-100 hover:bg-white/10">Rename</button>
                                     <button onClick={() => onVideoAction && onVideoAction({ action: 'move_to_end', messageId: msg.id })} className="rounded-full border border-white/20 px-3 py-1 text-xs text-gray-100 hover:bg-white/10">Move to Chat End</button>
                                     <button onClick={() => onVideoAction && onVideoAction({ action: 'toggle_pin', messageId: msg.id })} className="rounded-full border border-white/20 px-3 py-1 text-xs text-gray-100 hover:bg-white/10">{msg.isPinned ? 'Unpin' : 'Pin'}</button>

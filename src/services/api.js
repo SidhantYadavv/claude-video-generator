@@ -12,6 +12,23 @@ const getAuthTokenWithRetry = async (getToken, { attempts = 5, delayMs = 250 } =
     return null;
 };
 
+const parseApiError = async (response, fallback = 'Request failed') => {
+    const contentType = response.headers.get('content-type') || '';
+    let parsedBody = null;
+    if (contentType.includes('application/json')) {
+        parsedBody = await response.json();
+    } else {
+        const rawText = await response.text();
+        parsedBody = { error: rawText };
+    }
+    const error = new Error(parsedBody?.error || fallback);
+    error.statusCode = response.status;
+    error.category = parsedBody?.category || null;
+    error.retryable = Boolean(parsedBody?.retryable);
+    error.usage = parsedBody?.usage || null;
+    return error;
+};
+
 export const generateVideo = async ({
     prompt,
     userResponse, // New param
@@ -65,20 +82,7 @@ export const generateVideo = async ({
         });
 
         if (!response.ok) {
-            const contentType = response.headers.get('content-type') || '';
-            let parsedBody = null;
-            if (contentType.includes('application/json')) {
-                parsedBody = await response.json();
-            } else {
-                const rawText = await response.text();
-                parsedBody = { error: rawText };
-            }
-            const error = new Error(parsedBody?.error || 'Failed to generate video');
-            error.statusCode = response.status;
-            error.category = parsedBody?.category || null;
-            error.retryable = Boolean(parsedBody?.retryable);
-            error.usage = parsedBody?.usage || null;
-            throw error;
+            throw await parseApiError(response, 'Failed to generate video');
         }
 
         const contentType = response.headers.get('content-type');
@@ -267,5 +271,27 @@ export const fetchSubscriptionStatus = async ({ getToken }) => {
         throw new Error(errorText || 'Failed to load subscription status');
     }
 
+    return response.json();
+};
+
+export const stitchVideos = async ({ videoUris, transition = 'cut', getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+
+    const response = await fetch(`${apiBase}/api/stitch`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ videoUris, transition }),
+    });
+
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to stitch videos');
+    }
     return response.json();
 };

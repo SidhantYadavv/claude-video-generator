@@ -336,8 +336,6 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                 autoPlay={index === messages.length - 1} // Only autoplay if it's the last message
                                                 className="w-full h-full object-contain relative z-10 bg-black"
                                             />
-<<<<<<< HEAD
-=======
                                             {/* Download Button */}
                                             <button
                                                 onClick={async () => {
@@ -370,7 +368,6 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                     </p>
                                                 </div>
                                             )}
->>>>>>> 73d5bd22a0456fbcc8ec91866098f9f94afe4458
                                         </div>
                                     ) : msg.error ? (
                                         <div className="absolute inset-0 flex flex-col items-center justify-center bg-red-950/20 text-center p-6">

@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
+import { INTENT_MODE_OPTIONS, getIntentModeLabel } from '../constants/intentModes';
 
 const BottomBar = ({
     prompt, setPrompt,
+    intentHint, setIntentHint,
     model, setModel,
     ratio, setRatio,
     duration, setDuration,
@@ -34,6 +36,7 @@ const BottomBar = ({
         { value: 'veo-3.1-generate-001', label: 'Veo 3.1 Quality' },
     ];
     const selectedModel = modelOptions.find((item) => item.value === model) || modelOptions[0];
+    const selectedIntentLabel = getIntentModeLabel(intentHint);
 
     const openSettings = () => {
         if (timeoutRef.current) clearTimeout(timeoutRef.current);
@@ -60,7 +63,7 @@ const BottomBar = ({
                 }}
             />
             {/* Main Bar Container */}
-            <div className="bg-brand-panel/90 backdrop-blur-md border border-gray-700 rounded-3xl p-2 flex flex-col shadow-2xl">
+            <div className="bg-brand-panel/95 backdrop-blur-xl border border-slate-700/80 rounded-3xl p-2 flex flex-col shadow-2xl">
 
                 {/* Input Area */}
                 <div className="flex items-center w-full">
@@ -74,18 +77,30 @@ const BottomBar = ({
                     <input
                         type="text"
                         placeholder="What do you want to see..."
-                        className="flex-1 bg-transparent text-white placeholder-gray-500 px-4 py-3 outline-none text-lg"
+                        className="flex-1 min-w-0 bg-transparent text-white placeholder-gray-500 px-4 py-3 outline-none text-lg"
                         value={prompt}
                         onChange={(e) => setPrompt(e.target.value)}
                         onKeyDown={(e) => e.key === 'Enter' && prompt.trim() && onGenerate(prompt)}
                     />
 
                     {/* Right Side Controls */}
-                    <div className="flex items-center gap-3 pr-2">
+                    <div className="flex items-center gap-2 pr-2">
+                        <select
+                            value={intentHint || 'auto'}
+                            onChange={(event) => setIntentHint && setIntentHint(event.target.value)}
+                            className="hidden md:block max-w-44 rounded-full border border-cyan-300/30 bg-cyan-500/10 px-3 py-1.5 text-[11px] font-medium text-cyan-100 outline-none"
+                            title="Generation mode"
+                        >
+                            {INTENT_MODE_OPTIONS.map((option) => (
+                                <option key={option.value} value={option.value}>
+                                    {option.label}
+                                </option>
+                            ))}
+                        </select>
                         <div className="relative">
                             <button
                                 onClick={() => setIsTemplateOpen((prev) => !prev)}
-                                className="bg-gray-800 hover:bg-gray-700 text-xs text-gray-300 px-3 py-1.5 rounded-full border border-gray-600 transition-colors"
+                                className="bg-gray-800 hover:bg-gray-700 text-xs text-gray-300 px-3 py-1.5 rounded-full border border-gray-600 transition-colors whitespace-nowrap"
                             >
                                 Templates
                             </button>
@@ -127,9 +142,10 @@ const BottomBar = ({
                             className="relative"
                         >
                             <button
+                                onClick={() => setIsSettingsOpen((prev) => !prev)}
                                 onMouseEnter={openSettings}
                                 onMouseLeave={closeSettings}
-                                className="bg-gray-800 hover:bg-gray-700 text-xs text-gray-300 px-3 py-1.5 rounded-full flex items-center gap-2 border border-gray-600 transition-colors"
+                                className="bg-gray-800 hover:bg-gray-700 text-xs text-gray-300 px-3 py-1.5 rounded-full flex items-center gap-2 border border-gray-600 transition-colors whitespace-nowrap"
                             >
                                 <span>{selectedModel.label}</span>
                                 <span className="w-1 h-1 bg-gray-500 rounded-full"></span>
@@ -144,6 +160,20 @@ const BottomBar = ({
                                 <div className="absolute bottom-full right-0 translate-y-2 pb-4 w-64 z-50 pointer-events-auto" onMouseEnter={openSettings} onMouseLeave={closeSettings}>
                                     <div className="bg-brand-panel border border-gray-700 rounded-xl shadow-xl p-4 text-brand-text relative">
                                         <div className="space-y-4">
+                                            <div>
+                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Generation Mode</label>
+                                                <select
+                                                    value={intentHint || 'auto'}
+                                                    onChange={(event) => setIntentHint && setIntentHint(event.target.value)}
+                                                    className="w-full bg-brand-dark border border-gray-600 rounded p-1.5 text-xs text-white outline-none"
+                                                >
+                                                    {INTENT_MODE_OPTIONS.map((option) => (
+                                                        <option key={`settings-mode-${option.value}`} value={option.value}>
+                                                            {option.label}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                            </div>
                                             {/* Model */}
                                             <div>
                                                 <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Model</label>
@@ -339,6 +369,8 @@ const BottomBar = ({
                 <span>{targetLength}s</span>
                 <span className="mx-2">•</span>
                 <span>{stitchTransition}</span>
+                <span className="mx-2">•</span>
+                <span>{selectedIntentLabel}</span>
             </div>
         </div>
     );

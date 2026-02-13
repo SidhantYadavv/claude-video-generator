@@ -8,6 +8,10 @@ steps:
       - VITE_API_BASE_URL=${_VITE_API_BASE_URL}
       - --build-arg
       - VITE_CLERK_PUBLISHABLE_KEY=${_VITE_CLERK_PUBLISHABLE_KEY}
+      - --build-arg
+      - VITE_CLERK_DOMAIN=${_VITE_CLERK_DOMAIN}
+      - --build-arg
+      - VITE_CLERK_PROXY_URL=${_VITE_CLERK_PROXY_URL}
       - -t
       - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/veo-frontend:${_IMAGE_TAG}
       - -t
@@ -17,3 +21,7 @@ steps:
 images:
   - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/veo-frontend:${_IMAGE_TAG}
   - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/veo-frontend:latest
+
+substitutions:
+  _VITE_CLERK_DOMAIN: ''
+  _VITE_CLERK_PROXY_URL: ''

@@ -19,11 +19,21 @@ const parseAgentPlanSections = (text = '') => {
             .map((item) => item.trim())
             .filter(Boolean)
         : extractedList;
+    const normalizedLead = questionText
+        .split('\n')
+        .map((line) => line.trim())
+        .find((line) => line && !/^[-*•]\s+/.test(line)) || '';
+    const lead = normalizedLead || questionText.replace(/\n/g, ' ').replace(/\s*-\s+.+$/, '').trim();
+    const dedupedItems = inlineList.filter((item) => {
+        const a = item.toLowerCase().replace(/[^\w\s]/g, '').trim();
+        const b = lead.toLowerCase().replace(/[^\w\s]/g, '').trim();
+        return a && a !== b;
+    });
 
     return {
         plan: (planMatch?.[1] || raw).trim(),
-        questionLead: questionText.replace(/\n/g, ' ').replace(/\s*-\s+.+$/, '').trim(),
-        questionItems: inlineList,
+        questionLead: lead,
+        questionItems: dedupedItems,
         research: (researchMatch?.[1] || '').trim(),
     };
 };
@@ -74,7 +84,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
 
     if (isHistoryLoading) {
         return (
-            <div className="h-full w-full bg-brand-dark overflow-y-auto pt-24 pb-40 px-4 md:px-20 lg:px-40">
+            <div className="h-full w-full bg-brand-dark overflow-y-auto pt-32 md:pt-36 pb-40 px-4 md:px-20 lg:px-40">
                 <div className="max-w-4xl mx-auto space-y-8 animate-pulse">
                     {[1, 2, 3].map((idx) => (
                         <div key={`history-skeleton-${idx}`} className="rounded-2xl border border-white/10 bg-white/[0.03] p-5">
@@ -104,7 +114,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
     return (
         <div
             ref={scrollRef}
-            className="h-full w-full bg-brand-dark overflow-y-auto overflow-x-hidden pt-24 pb-[19rem] md:pb-[21rem] px-4 md:px-20 lg:px-40 scroll-smooth"
+            className="h-full w-full bg-brand-dark overflow-y-auto overflow-x-hidden pt-32 md:pt-36 pb-[23rem] md:pb-[24rem] px-4 md:px-20 lg:px-40 scroll-smooth"
         >
             <div className="max-w-4xl mx-auto space-y-12 pb-20">
                 {messages.map((msg, index) => {
@@ -127,6 +137,20 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                         {msg.thinkingLine && (
                                             <div className="text-[11px] uppercase tracking-wider text-cyan-300/90 font-semibold">
                                                 {msg.thinkingLine}
+                                            </div>
+                                        )}
+                                        {(msg.useCase || msg.intentFamily) && (
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                {msg.useCase && (
+                                                    <span className="rounded-full border border-cyan-300/30 bg-cyan-500/10 px-2.5 py-1 text-[10px] uppercase tracking-wide text-cyan-100">
+                                                        {String(msg.useCase).replace(/_/g, ' ')}
+                                                    </span>
+                                                )}
+                                                {msg.intentFamily && (
+                                                    <span className="rounded-full border border-indigo-300/30 bg-indigo-500/10 px-2.5 py-1 text-[10px] uppercase tracking-wide text-indigo-100">
+                                                        {String(msg.intentFamily)}
+                                                    </span>
+                                                )}
                                             </div>
                                         )}
                                         <div className="rounded-xl border border-emerald-400/20 bg-emerald-950/25 p-4">
@@ -156,6 +180,18 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                             <div className="rounded-xl border border-violet-400/20 bg-violet-950/25 p-4">
                                                 <p className="text-[11px] uppercase tracking-wider text-violet-300/90 font-semibold mb-1.5">Research</p>
                                                 <p className="text-violet-100 text-sm leading-6">{parsed.research}</p>
+                                            </div>
+                                        )}
+                                        {Array.isArray(msg.missingFields) && msg.missingFields.length > 0 && (
+                                            <div className="rounded-xl border border-amber-300/20 bg-amber-950/20 p-4">
+                                                <p className="text-[11px] uppercase tracking-wider text-amber-200/90 font-semibold mb-2">Missing Info</p>
+                                                <div className="flex flex-wrap gap-1.5">
+                                                    {msg.missingFields.map((field) => (
+                                                        <span key={`${msg.id}-${field}`} className="rounded-full border border-amber-300/30 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-100">
+                                                            {String(field).replace(/_/g, ' ')}
+                                                        </span>
+                                                    ))}
+                                                </div>
                                             </div>
                                         )}
                                     </div>
@@ -337,16 +373,6 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                 alt={msg.prompt}
                                                 className="w-full h-full object-contain relative z-10 bg-black"
                                             />
-                                            {msg.generatedText && (
-                                                <div className="absolute bottom-4 left-4 right-4 p-3 z-20 pointer-events-none bg-black/40 backdrop-blur-md rounded-lg opacity-0 group-hover/image:opacity-100 transition-opacity duration-500 border border-white/5">
-                                                    <p className="text-white text-xs font-medium leading-snug">
-                                                        {msg.generatedText.description}
-                                                    </p>
-                                                </div>
-                                            )}
-                                            <div className="absolute top-4 right-4 z-20 bg-black/60 text-white text-[10px] px-2 py-1 rounded backdrop-blur-md border border-white/10">
-                                                AI Generated Image
-                                            </div>
                                         </div>
                                     ) : msg.videoUrl ? (
                                         <div className="relative w-full h-full group/video">

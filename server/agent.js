@@ -159,6 +159,515 @@ const normalizeModelCandidates = (envModel, preferredModel = null) => {
     return [...new Set(candidates)];
 };
 
+const USE_CASE_PROFILES = {
+    product_marketing: {
+        label: 'Product Marketing',
+        family: 'commercial',
+        planningLens: 'Focus on value proposition, audience pain point, proof, and CTA.',
+        requiredFields: ['product_or_service', 'target_audience', 'core_benefit', 'cta'],
+        defaultQuestions: [
+            'What product or service is this for?',
+            'Who should this target?',
+            'What single benefit should stand out?',
+            'What CTA should the video end with?',
+        ],
+        quickChips: ['B2B buyers', 'Consumer launch', 'Feature highlight'],
+    },
+    brand_story: {
+        label: 'Brand Story',
+        family: 'commercial',
+        planningLens: 'Highlight brand origin, mission, differentiation, and emotional tone.',
+        requiredFields: ['brand_identity', 'audience', 'tone'],
+        defaultQuestions: [
+            'What is the brand story angle?',
+            'Who should connect with this story?',
+            'What tone should it feel like?',
+            'Any must-show brand visuals?',
+        ],
+        quickChips: ['Premium tone', 'Human story', 'Minimal luxury'],
+    },
+    performance_ads: {
+        label: 'Performance Ads',
+        family: 'commercial',
+        planningLens: 'Design short, high-conversion hooks with clear benefit and direct CTA.',
+        requiredFields: ['offer', 'audience', 'cta'],
+        defaultQuestions: [
+            'What offer should be promoted?',
+            'Who is the exact target audience?',
+            'What CTA should we drive?',
+            'Which platform is this ad for?',
+        ],
+        quickChips: ['Meta ad', 'TikTok ad', 'YouTube pre-roll'],
+    },
+    promotional_offer: {
+        label: 'Promotional Offer',
+        family: 'commercial',
+        planningLens: 'Emphasize urgency, value, and conversion clarity.',
+        requiredFields: ['offer', 'deadline', 'cta'],
+        defaultQuestions: [
+            'What is the promo offer?',
+            'When does it end?',
+            'Who is it for?',
+            'What action should users take?',
+        ],
+        quickChips: ['Limited time', 'Holiday promo', 'Launch week'],
+    },
+    ecommerce_listing: {
+        label: 'Ecommerce Product',
+        family: 'commercial',
+        planningLens: 'Show product use context, feature details, and buying confidence.',
+        requiredFields: ['product', 'buyer_type', 'purchase_cta'],
+        defaultQuestions: [
+            'What product should be featured?',
+            'Who is the likely buyer?',
+            'What features are priority?',
+            'What purchase CTA should we use?',
+        ],
+        quickChips: ['Amazon style', 'Shopify style', 'UGC style'],
+    },
+    real_estate_listing: {
+        label: 'Real Estate Listing',
+        family: 'commercial',
+        planningLens: 'Present location, property highlights, and lifestyle value clearly.',
+        requiredFields: ['property_type', 'location', 'key_features', 'cta'],
+        defaultQuestions: [
+            'What property type and location?',
+            'What are the top selling features?',
+            'Who is the ideal buyer/renter?',
+            'What CTA should we use?',
+        ],
+        quickChips: ['Luxury listing', 'Rental listing', 'Family home'],
+    },
+    app_saas_demo: {
+        label: 'App / SaaS Demo',
+        family: 'commercial',
+        planningLens: 'Show problem-to-solution flow with UI moments and outcomes.',
+        requiredFields: ['product', 'user_persona', 'workflow', 'cta'],
+        defaultQuestions: [
+            'What app or platform is this?',
+            'Who is the user persona?',
+            'Which workflow should be shown?',
+            'What CTA closes the video?',
+        ],
+        quickChips: ['SaaS explainer', 'Feature launch', 'Onboarding flow'],
+    },
+    corporate_explainer: {
+        label: 'Corporate Explainer',
+        family: 'institutional',
+        planningLens: 'Keep message clear, trustworthy, and aligned with company goals.',
+        requiredFields: ['topic', 'audience', 'takeaway'],
+        defaultQuestions: [
+            'What topic should be explained?',
+            'Who is the audience?',
+            'What one takeaway should they remember?',
+            'Any compliance or legal phrasing needed?',
+        ],
+        quickChips: ['Executive brief', 'Investor update', 'Customer education'],
+    },
+    recruitment: {
+        label: 'Recruitment',
+        family: 'institutional',
+        planningLens: 'Sell role impact, team culture, and mission fit.',
+        requiredFields: ['role_or_team', 'candidate_profile', 'cta'],
+        defaultQuestions: [
+            'What role or team are you hiring for?',
+            'What candidate profile are you targeting?',
+            'What culture points should be highlighted?',
+            'What apply CTA should we include?',
+        ],
+        quickChips: ['Tech hiring', 'Campus hiring', 'Leadership role'],
+    },
+    event_promo: {
+        label: 'Event Promotion',
+        family: 'commercial',
+        planningLens: 'Build anticipation with date, venue, audience value, and urgency.',
+        requiredFields: ['event_name', 'date_time', 'audience', 'cta'],
+        defaultQuestions: [
+            'What event should be promoted?',
+            'What date/time details are required?',
+            'Who should attend?',
+            'What CTA should we use (register, RSVP, buy)?',
+        ],
+        quickChips: ['Conference', 'Webinar', 'Launch event'],
+    },
+    testimonial_case_study: {
+        label: 'Testimonial / Case Study',
+        family: 'commercial',
+        planningLens: 'Show before/after outcomes with believable proof points.',
+        requiredFields: ['customer_type', 'problem', 'outcome'],
+        defaultQuestions: [
+            'Whose story are we telling?',
+            'What was their original problem?',
+            'What measurable result should be highlighted?',
+            'What CTA follows the proof?',
+        ],
+        quickChips: ['B2B case study', 'Consumer testimonial', 'ROI story'],
+    },
+    social_short: {
+        label: 'Social Short',
+        family: 'entertainment',
+        planningLens: 'Optimize opening hook, pacing, and mobile-first framing.',
+        requiredFields: ['topic', 'platform', 'tone'],
+        defaultQuestions: [
+            'What is the short-form topic?',
+            'Which platform is this for?',
+            'What tone should it use?',
+            'Should we add captions or text overlays?',
+        ],
+        quickChips: ['TikTok vibe', 'Reels style', 'YouTube Shorts'],
+    },
+    meme_trend: {
+        label: 'Meme / Trend',
+        family: 'entertainment',
+        planningLens: 'Prioritize setup-punchline timing and trend-native tone.',
+        requiredFields: ['meme_format', 'punchline', 'safety_limits'],
+        defaultQuestions: [
+            'Which meme or trend format should we follow?',
+            'What punchline or joke angle do you want?',
+            'Any no-go topics for safety/brand?',
+            'Should this be subtle or absurd humor?',
+        ],
+        quickChips: ['Dry humor', 'Fast meme cut', 'POV joke'],
+    },
+    news_update: {
+        label: 'News Update',
+        family: 'editorial',
+        planningLens: 'Keep claims factual, dated, and neutrally framed.',
+        requiredFields: ['topic', 'sources', 'timeframe'],
+        defaultQuestions: [
+            'What exact news topic should be covered?',
+            'Which sources should we rely on?',
+            'What date/time window should we include?',
+            'Should tone be neutral or opinionated?',
+        ],
+        quickChips: ['Neutral brief', 'Breaking recap', 'Industry update'],
+    },
+    educational_tutorial: {
+        label: 'Educational Tutorial',
+        family: 'informative',
+        planningLens: 'Sequence concept explanation from beginner-friendly steps.',
+        requiredFields: ['topic', 'learner_level', 'learning_goal'],
+        defaultQuestions: [
+            'What topic should the tutorial teach?',
+            'What is the learner level?',
+            'What outcome should viewers achieve?',
+            'Do you want voiceover-style pacing?',
+        ],
+        quickChips: ['Beginner tutorial', 'Quick tips', 'Step-by-step'],
+    },
+    cinematic_story: {
+        label: 'Cinematic Story',
+        family: 'creative',
+        planningLens: 'Use visual storytelling arcs with mood, movement, and emotional progression.',
+        requiredFields: ['premise', 'tone', 'setting'],
+        defaultQuestions: [
+            'What is the core story premise?',
+            'What mood should it evoke?',
+            'Where does it take place?',
+            'Should ending feel open or resolved?',
+        ],
+        quickChips: ['Moody cinematic', 'Epic drama', 'Warm indie'],
+    },
+    documentary: {
+        label: 'Documentary Style',
+        family: 'informative',
+        planningLens: 'Blend realism, context, and restrained storytelling.',
+        requiredFields: ['subject', 'angle', 'tone'],
+        defaultQuestions: [
+            'What documentary subject are we covering?',
+            'What narrative angle should we take?',
+            'What tone should it have?',
+            'Any archival/reference visuals required?',
+        ],
+        quickChips: ['Investigative', 'Human profile', 'Historical lens'],
+    },
+    music_visualizer: {
+        label: 'Music Visualizer',
+        family: 'entertainment',
+        planningLens: 'Align visual rhythm and transitions with musical beats.',
+        requiredFields: ['music_mood', 'visual_style', 'tempo'],
+        defaultQuestions: [
+            'What mood or genre should visuals match?',
+            'What visual style do you want?',
+            'What tempo/intensity should pacing follow?',
+            'Do you want lyric-style overlays?',
+        ],
+        quickChips: ['Neon pulse', 'Abstract flow', 'Cinematic beat'],
+    },
+    gaming_hype: {
+        label: 'Gaming Hype',
+        family: 'entertainment',
+        planningLens: 'Emphasize momentum, reveal moments, and call-to-action energy.',
+        requiredFields: ['game_or_theme', 'audience', 'cta'],
+        defaultQuestions: [
+            'What game or gaming theme is this for?',
+            'Who is the target player audience?',
+            'What hype moments should be featured?',
+            'What CTA should it end with?',
+        ],
+        quickChips: ['Launch teaser', 'Patch update', 'Tournament hype'],
+    },
+    travel_highlight: {
+        label: 'Travel Highlight',
+        family: 'lifestyle',
+        planningLens: 'Show destination atmosphere, movement, and key experiences.',
+        requiredFields: ['destination', 'travel_style', 'tone'],
+        defaultQuestions: [
+            'What destination should be featured?',
+            'What travel style (luxury, backpacking, family)?',
+            'What feeling should viewers get?',
+            'Any specific landmarks to include?',
+        ],
+        quickChips: ['City guide', 'Luxury escape', 'Adventure trip'],
+    },
+    nonprofit_fundraising: {
+        label: 'Fundraising / Nonprofit',
+        family: 'impact',
+        planningLens: 'Balance emotion with credibility and a direct support CTA.',
+        requiredFields: ['cause', 'audience', 'cta'],
+        defaultQuestions: [
+            'What cause should this support?',
+            'Who should this message reach?',
+            'What action should people take?',
+            'Any impact stats or proof points?',
+        ],
+        quickChips: ['Donation appeal', 'Impact story', 'Volunteer drive'],
+    },
+    podcast_clip: {
+        label: 'Podcast Clip',
+        family: 'content',
+        planningLens: 'Highlight one key insight with strong hook and clean pacing.',
+        requiredFields: ['topic', 'hook', 'audience'],
+        defaultQuestions: [
+            'What key podcast insight should this clip focus on?',
+            'What opening hook should it use?',
+            'Who is the intended audience?',
+            'Should style be serious or casual?',
+        ],
+        quickChips: ['Thought leadership', 'Controversial take', 'Quick insights'],
+    },
+    internal_announcement: {
+        label: 'Internal Announcement',
+        family: 'institutional',
+        planningLens: 'Be concise, clear, and employee-friendly.',
+        requiredFields: ['announcement_topic', 'audience', 'required_action'],
+        defaultQuestions: [
+            'What internal update should be announced?',
+            'Who is the internal audience?',
+            'What action is expected after viewing?',
+            'Should tone be formal or casual?',
+        ],
+        quickChips: ['Policy update', 'Team update', 'Ops alert'],
+    },
+    public_service_announcement: {
+        label: 'Public Service',
+        family: 'impact',
+        planningLens: 'Prioritize clarity, trust, and practical audience action.',
+        requiredFields: ['issue', 'target_public', 'action'],
+        defaultQuestions: [
+            'What public issue should be addressed?',
+            'Who is the target public audience?',
+            'What behavior/action should change?',
+            'Any required wording from authorities?',
+        ],
+        quickChips: ['Safety notice', 'Health notice', 'Community alert'],
+    },
+    healthcare_communication: {
+        label: 'Healthcare Communication',
+        family: 'informative',
+        planningLens: 'Keep language responsible, clear, and easy for patient/public understanding.',
+        requiredFields: ['topic', 'audience', 'required_disclaimer'],
+        defaultQuestions: [
+            'What healthcare topic should be covered?',
+            'Who is the audience (patients, clinicians, public)?',
+            'Any required disclaimer or compliance copy?',
+            'What action should viewers take next?',
+        ],
+        quickChips: ['Patient education', 'Clinic update', 'Wellness PSA'],
+    },
+    financial_services: {
+        label: 'Financial Services',
+        family: 'commercial',
+        planningLens: 'Balance trust, clarity, and compliance with concrete customer value.',
+        requiredFields: ['offer', 'target_customer', 'risk_disclaimer'],
+        defaultQuestions: [
+            'What financial product or service is promoted?',
+            'Who is the intended customer profile?',
+            'Any mandatory risk/compliance disclosure?',
+            'What CTA should conclude the video?',
+        ],
+        quickChips: ['Banking offer', 'Insurance explainer', 'Investment awareness'],
+    },
+    sports_highlight: {
+        label: 'Sports Highlight',
+        family: 'entertainment',
+        planningLens: 'Emphasize energy, pacing, and key action moments.',
+        requiredFields: ['sport', 'highlight_angle', 'audience'],
+        defaultQuestions: [
+            'Which sport or league is this about?',
+            'What highlight angle should lead?',
+            'Who is the target audience?',
+            'Should this feel epic, documentary, or social-first?',
+        ],
+        quickChips: ['Game recap', 'Athlete profile', 'Hype reel'],
+    },
+    legal_explainer: {
+        label: 'Legal Explainer',
+        family: 'institutional',
+        planningLens: 'Communicate clearly without overstating claims or legal certainty.',
+        requiredFields: ['legal_topic', 'jurisdiction', 'disclaimer'],
+        defaultQuestions: [
+            'What legal topic is being explained?',
+            'Which jurisdiction does this apply to?',
+            'What disclaimer must be shown?',
+            'Should tone be formal or plain-language?',
+        ],
+        quickChips: ['Policy explainer', 'Compliance update', 'Rights overview'],
+    },
+    restaurant_hospitality: {
+        label: 'Restaurant / Hospitality',
+        family: 'commercial',
+        planningLens: 'Show atmosphere, signature offerings, and booking/conversion CTA.',
+        requiredFields: ['venue_type', 'audience', 'cta'],
+        defaultQuestions: [
+            'What venue should be showcased?',
+            'Who is the target guest?',
+            'What key food, drink, or experience should lead?',
+            'What booking/order CTA should close?',
+        ],
+        quickChips: ['Restaurant promo', 'Hotel spot', 'Seasonal menu'],
+    },
+    automotive_showcase: {
+        label: 'Automotive Showcase',
+        family: 'commercial',
+        planningLens: 'Highlight design, performance cues, and brand positioning.',
+        requiredFields: ['vehicle_type', 'key_feature', 'audience'],
+        defaultQuestions: [
+            'What vehicle should be featured?',
+            'Which feature matters most (design, speed, range)?',
+            'Who is the target audience?',
+            'What CTA should this end with?',
+        ],
+        quickChips: ['Launch reveal', 'Dealer promo', 'Feature spotlight'],
+    },
+    fashion_beauty: {
+        label: 'Fashion / Beauty',
+        family: 'commercial',
+        planningLens: 'Prioritize style direction, product focus, and aspirational mood.',
+        requiredFields: ['product_or_line', 'audience', 'style_direction'],
+        defaultQuestions: [
+            'What product or collection should be featured?',
+            'Who is the intended audience?',
+            'What visual style should define the piece?',
+            'Any brand palette or lookbook references?',
+        ],
+        quickChips: ['Editorial style', 'UGC beauty', 'Runway mood'],
+    },
+    ugc_creator: {
+        label: 'UGC Creator Style',
+        family: 'content',
+        planningLens: 'Keep authentic tone, fast pacing, and creator-native delivery.',
+        requiredFields: ['product', 'creator_persona', 'platform'],
+        defaultQuestions: [
+            'What is the product/topic for the creator clip?',
+            'What creator persona should it emulate?',
+            'Which platform is this made for?',
+            'Should style be scripted or candid?',
+        ],
+        quickChips: ['TikTok UGC', 'Creator review', 'Unboxing'],
+    },
+    crisis_response: {
+        label: 'Crisis Response',
+        family: 'institutional',
+        planningLens: 'Keep facts precise, tone calm, and actions explicit.',
+        requiredFields: ['situation', 'audience', 'official_action'],
+        defaultQuestions: [
+            'What situation is being addressed?',
+            'Who needs this update immediately?',
+            'What official action should be communicated?',
+            'Any approved wording from leadership/comms?',
+        ],
+        quickChips: ['Service outage update', 'Incident statement', 'Rapid response'],
+    },
+    product_support: {
+        label: 'Product Support',
+        family: 'informative',
+        planningLens: 'Resolve user confusion quickly with step-by-step clarity.',
+        requiredFields: ['problem', 'steps', 'target_user'],
+        defaultQuestions: [
+            'What issue should this support video solve?',
+            'Who is the target user segment?',
+            'What step-by-step flow should be shown?',
+            'What support CTA should be included?',
+        ],
+        quickChips: ['How-to fix', 'Onboarding help', 'Feature walkthrough'],
+    },
+    other: {
+        label: 'General',
+        family: 'general',
+        planningLens: 'Clarify objective, audience, style, and outcome before generating.',
+        requiredFields: ['objective', 'audience', 'tone'],
+        defaultQuestions: [
+            'What outcome should this video achieve?',
+            'Who should it speak to?',
+            'What style/tone should it have?',
+            'Any must-include visual references?',
+        ],
+        quickChips: ['Product showcase', 'Story style', 'Just generate'],
+    },
+};
+
+const ALL_USE_CASES = Object.keys(USE_CASE_PROFILES);
+
+const normalizeUseCase = (value = '') => {
+    const normalized = String(value || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (USE_CASE_PROFILES[normalized]) return normalized;
+    if (normalized.includes('market') || normalized.includes('ad')) return 'performance_ads';
+    if (normalized.includes('promo')) return 'promotional_offer';
+    if (normalized.includes('business')) return 'product_marketing';
+    if (normalized.includes('news')) return 'news_update';
+    if (normalized.includes('meme')) return 'meme_trend';
+    if (normalized.includes('travel')) return 'travel_highlight';
+    if (normalized.includes('educat')) return 'educational_tutorial';
+    if (normalized.includes('podcast')) return 'podcast_clip';
+    if (normalized.includes('health')) return 'healthcare_communication';
+    if (normalized.includes('finance') || normalized.includes('bank') || normalized.includes('insurance')) return 'financial_services';
+    if (normalized.includes('sport')) return 'sports_highlight';
+    if (normalized.includes('legal')) return 'legal_explainer';
+    if (normalized.includes('restaurant') || normalized.includes('hotel') || normalized.includes('hospitality')) return 'restaurant_hospitality';
+    if (normalized.includes('auto') || normalized.includes('car')) return 'automotive_showcase';
+    if (normalized.includes('fashion') || normalized.includes('beauty')) return 'fashion_beauty';
+    if (normalized.includes('ugc') || normalized.includes('creator')) return 'ugc_creator';
+    if (normalized.includes('crisis')) return 'crisis_response';
+    if (normalized.includes('support') || normalized.includes('help')) return 'product_support';
+    return 'other';
+};
+
+const compactChipText = (value = '') =>
+    String(value || '')
+        .trim()
+        .split(/\s+/)
+        .slice(0, 6)
+        .join(' ');
+
+const dedupeList = (values = [], max = 4) => {
+    const seen = new Set();
+    const result = [];
+    for (const raw of values) {
+        const value = String(raw || '').trim();
+        if (!value) continue;
+        const key = value.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        result.push(value);
+        if (result.length >= max) break;
+    }
+    return result;
+};
+
+const getUseCaseProfile = (useCase = 'other') =>
+    USE_CASE_PROFILES[normalizeUseCase(useCase)] || USE_CASE_PROFILES.other;
+
 // Define the Flow
 export const generateVideoFlow = ai.defineFlow(
     {
@@ -176,6 +685,7 @@ export const generateVideoFlow = ai.defineFlow(
             // Context/Config
             memoryContext: z.string().optional(),
             skillContext: z.string().optional(),
+            intentHint: z.string().optional(),
             referenceImageUri: z.string().optional(),
             referenceImageMimeType: z.string().optional(),
             model: z.string().optional(),
@@ -212,6 +722,9 @@ export const generateVideoFlow = ai.defineFlow(
                 grounding_query: z.string().optional(),
                 grounding_sources: z.array(z.string()).optional(),
                 clarification_confidence: z.number().optional(),
+                use_case: z.string().optional(),
+                intent_family: z.string().optional(),
+                missing_fields: z.array(z.string()).optional(),
             }).optional(),
         }),
     },
@@ -224,6 +737,7 @@ export const generateVideoFlow = ai.defineFlow(
             refinedPrompt,
             memoryContext = '',
             skillContext = '',
+            intentHint = '',
             referenceImageUri = '',
             referenceImageMimeType = '',
             model,
@@ -236,6 +750,8 @@ export const generateVideoFlow = ai.defineFlow(
             location,
             veoModelId,
         } = input;
+        const rawIntentHint = String(intentHint || '').trim().toLowerCase();
+        const forcedIntentHint = rawIntentHint && rawIntentHint !== 'auto' ? normalizeUseCase(rawIntentHint) : '';
 
         // Helper function for Safe Generation with Fallback
         const safeGenerate = async ({ prompt, context = '', preferredModel = null }) => {
@@ -281,59 +797,69 @@ export const generateVideoFlow = ai.defineFlow(
         // --- PHASE 1: PLANNING & CLARIFICATION (First Turn) ---
         // If we don't have a userResponse yet, we need to plan.
         if (!userResponse) {
+            const classificationResponse = await safeGenerate({
+                prompt: `Classify this request into one best-fit video use case.
 
-            // Step 1: Intent Classification
-            const intentResponse = await safeGenerate({
-                prompt: `Analyze the following video request and classify the intent as either "business" (ads, marketing, commercial) or "creative" (art, story, personal).
-        
-        Request: "${prompt}"
-        Prior Conversation Context:
-        ${memoryContext || 'None'}
-        Skill Guidance:
-        ${skillContext || 'None'}
-        
-        Output only the word "business" or "creative".`,
-                preferredModel: 'intent',
-            });
-            const intent = intentResponse.text.trim().toLowerCase().includes('business') ? 'business' : 'creative';
-            console.log(`[Agent] Intent classified as: ${intent}`);
+Allowed use_case values:
+${ALL_USE_CASES.join(', ')}
 
-            // Step 1.5: Decide whether to run grounded web research
-            let groundingContext = '';
-            let groundedResults = [];
-            const groundingDecision = await safeGenerate({
-                    prompt: `You are determining if web grounding is needed before proposing a video plan.
-
-User request: "${prompt}"
+Request: "${prompt}"
 Prior Conversation Context:
 ${memoryContext || 'None'}
 Skill Guidance:
 ${skillContext || 'None'}
+User mode hint:
+${intentHint || 'auto'}
 
 Return strict JSON only:
 {
+  "use_case": "one of allowed values",
+  "intent_family": "commercial|creative|editorial|informative|entertainment|institutional|impact|content|general",
+  "confidence": 0.0,
   "need_grounding": true|false,
-  "search_query": "short query if needed"
+  "search_query": "short optional query",
+  "missing_fields": ["field1","field2","field3"]
 }
 
 Rules:
-- Use grounding when the request references a specific brand, place, niche, or unfamiliar topic.
-- If uncertain, choose grounding.
-- Skip only when the request is generic and familiar.
-`,
-                    preferredModel: 'analysis',
-                });
+- If uncertain, choose "other" and confidence below 0.6.
+- Use grounding for unknown brands, specific organizations, or current-events topics.
+- missing_fields should be concrete requirement names.`,
+                preferredModel: 'intent',
+            });
 
-            let needGrounding = false;
-            let searchQuery = '';
+            let parsedClassification = {};
             try {
-                const parsed = JSON.parse((groundingDecision.text.match(/\{[\s\S]*\}/) || [null])[0] || '{}');
-                needGrounding = Boolean(parsed.need_grounding);
-                searchQuery = String(parsed.search_query || '').trim();
+                parsedClassification = JSON.parse((classificationResponse.text.match(/\{[\s\S]*\}/) || [null])[0] || '{}');
             } catch {
-                // fall through; keep defaults
+                parsedClassification = {};
             }
 
+            const useCase = forcedIntentHint || normalizeUseCase(parsedClassification.use_case);
+            const profile = getUseCaseProfile(useCase);
+            const intentFamily = String(parsedClassification.intent_family || profile.family || 'general').trim().toLowerCase();
+            const missingFields = dedupeList(
+                Array.isArray(parsedClassification.missing_fields) ? parsedClassification.missing_fields : [],
+                6
+            );
+            const confidence = Number(parsedClassification.confidence || 0);
+
+            const fallbackGroundingCases = new Set([
+                'news_update',
+                'brand_story',
+                'product_marketing',
+                'performance_ads',
+                'real_estate_listing',
+                'corporate_explainer',
+                'public_service_announcement',
+            ]);
+            const modelRequestedGrounding = Boolean(parsedClassification.need_grounding);
+            const fallbackGrounding = fallbackGroundingCases.has(useCase) && (confidence < 0.8 || missingFields.length > 0);
+            const needGrounding = modelRequestedGrounding || fallbackGrounding;
+            const searchQuery = String(parsedClassification.search_query || prompt).trim();
+
+            let groundingContext = '';
+            let groundedResults = [];
             if (needGrounding && searchQuery) {
                 groundedResults = await groundedSearch(searchQuery, 4);
                 if (groundedResults.length > 0) {
@@ -344,70 +870,68 @@ Rules:
                 }
             }
 
-            // Step 2: Research (Simulation of Search/Knowledge)
-            let researchInsights = '';
-            if (intent === 'business') {
-                const researchResponse = await safeGenerate({
-                    prompt: `You are a marketing strategist. The user wants a video for: "${prompt}".
-          Prior Conversation Context:
-          ${memoryContext || 'None'}
-          Skill Guidance:
-          ${skillContext || 'None'}
-          Grounded Sources (if available):
-          ${groundingContext || 'None'}
-          Search your knowledge base for successful competitor video ads or industry standards for this specific niche.
-          Summarize 3 key visual elements or themes that successful ads in this space use.
-          Output a concise bullet list.`,
-                    preferredModel: 'analysis',
-                });
-                researchInsights = researchResponse.text;
-            } else {
-                const creativeResponse = await safeGenerate({
-                    prompt: `You are a film director. The user wants a creative video for: "${prompt}".
-          Prior Conversation Context:
-          ${memoryContext || 'None'}
-          Skill Guidance:
-          ${skillContext || 'None'}
-          Suggest 3 distinct artistic styles or visual approaches (e.g., Cinematic, Claymation, Anime) that would suit this concept.
-          Output a concise bullet list.`,
-                    preferredModel: 'analysis',
-                });
-                researchInsights = creativeResponse.text;
-            }
-            console.log(`[Agent] Research insights generated.`);
+            const researchResponse = await safeGenerate({
+                prompt: `You are a senior creative strategist.
 
-            // Step 3: Plan & Clarification Question
+Use case: ${profile.label}
+Use case lens: ${profile.planningLens}
+Intent family: ${intentFamily}
+User request: "${prompt}"
+Conversation memory:
+${memoryContext || 'None'}
+Skill guidance:
+${skillContext || 'None'}
+User mode hint:
+${intentHint || 'auto'}
+Grounded sources:
+${groundingContext || 'None'}
+
+Give exactly 3 concise bullets:
+1) Messaging strategy
+2) Visual strategy
+3) Pacing/editing strategy
+Keep each bullet under 18 words.`,
+                preferredModel: 'analysis',
+            });
+            const researchInsights = String(researchResponse.text || '').trim();
+            console.log(`[Agent] Research insights generated for ${useCase}.`);
+
             const planResponse = await safeGenerate({
-                prompt: `You are a Creative Director. You are helping a user create a video for: "${prompt}".
-        Prior Conversation Context:
-        ${memoryContext || 'None'}
-        Skill Guidance:
-        ${skillContext || 'None'}
-        Grounded Sources:
-        ${groundingContext || 'None'}
-        
-        Using these insights:
-        ${researchInsights}
-        
-        Return strict JSON only:
-        {
-          "thinking_line": "short status line under 12 words",
-          "plan": "2 short sentences, readable",
-          "question": "short lead-in line for questions",
-          "question_items": ["question 1", "question 2", "question 3", "question 4"],
-          "chips": ["short option A", "short option B", "Just generate"],
-          "research_note": "one short sentence if grounded sources used, otherwise empty string"
-        }
+                prompt: `You are a Creative Director preparing a clarification-first plan.
 
-        Constraints:
-        - Use 2-4 concrete question_items.
-        - Keep question_items under 14 words each.
-        - If brand/topic is uncertain, question_items must include:
-          1) what the business/product is,
-          2) target audience,
-          3) desired tone/style.
-        - Keep chips under 6 words each.
-        `,
+Use case: ${profile.label}
+Use case lens: ${profile.planningLens}
+Required fields for this mode: ${profile.requiredFields.join(', ')}
+Current missing fields: ${missingFields.join(', ') || 'none'}
+Intent family: ${intentFamily}
+User request: "${prompt}"
+Memory context:
+${memoryContext || 'None'}
+Skill guidance:
+${skillContext || 'None'}
+User mode hint:
+${intentHint || 'auto'}
+Grounded sources:
+${groundingContext || 'None'}
+Research insights:
+${researchInsights || 'None'}
+
+Return strict JSON only:
+{
+  "thinking_line": "short status line under 12 words",
+  "plan": "2 concise sentences",
+  "question": "short lead-in line for questions",
+  "question_items": ["question 1", "question 2", "question 3", "question 4"],
+  "chips": ["short option A", "short option B", "Just generate"],
+  "research_note": "short sentence if grounded sources used, otherwise empty",
+  "missing_fields": ["field1","field2"]
+}
+
+Constraints:
+- 3-4 question_items.
+- Keep question_items concrete and under 14 words.
+- Align questions to required fields and current missing fields.
+- chips should be short (max 6 words each).`,
                 preferredModel: 'analysis',
             });
 
@@ -417,35 +941,49 @@ Rules:
             } catch {
                 parsedPlan = {};
             }
-            const thinkingLine = String(parsedPlan.thinking_line || 'Built a creative direction.').slice(0, 120);
-            const concisePlan = String(parsedPlan.plan || '').trim() || 'I can shape this into a strong video direction.';
-            let conciseQuestion = String(parsedPlan.question || '').trim() || 'Please confirm these details:';
-            let questionItems = Array.isArray(parsedPlan.question_items)
-                ? parsedPlan.question_items.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 4)
-                : [];
+
+            const thinkingLine = String(parsedPlan.thinking_line || `Preparing ${profile.label} direction.`).slice(0, 120);
+            const concisePlan = String(parsedPlan.plan || '').trim() || `I will shape this as a ${profile.label} concept with clear output goals.`;
+            let conciseQuestion = String(parsedPlan.question || '').trim() || 'Please confirm these details so I can generate accurately:';
+            const planMissingFields = dedupeList(
+                Array.isArray(parsedPlan.missing_fields) ? parsedPlan.missing_fields : [],
+                6
+            );
+            const combinedMissingFields = dedupeList([...missingFields, ...planMissingFields], 8);
+            let questionItems = dedupeList(
+                Array.isArray(parsedPlan.question_items)
+                    ? parsedPlan.question_items
+                    : [],
+                4
+            );
+            if (questionItems.length === 0) {
+                questionItems = profile.defaultQuestions.slice(0, 4);
+            }
             const rawChips = Array.isArray(parsedPlan.chips) ? parsedPlan.chips : [];
-            const compactChip = (value) => String(value || '').trim().split(/\s+/).slice(0, 6).join(' ');
-            let chips = [...new Set(rawChips.map((c) => compactChip(c)).filter(Boolean).slice(0, 2).concat('Just generate'))];
+            let chips = dedupeList(
+                rawChips.map((c) => compactChipText(c)).concat(profile.quickChips || []).concat('Just generate'),
+                3
+            );
             const researchNote = String(parsedPlan.research_note || '').trim();
 
-            // Force actionable clarifying prompts for vague asks like "create a video".
             if (isGenericVideoRequest(prompt)) {
                 conciseQuestion = 'Please pick these details so I can generate the right video:';
                 questionItems = [
-                    'What should the video be about?',
-                    'Total length target (up to 30s)?',
-                    'Do you have a reference image/style?',
-                    'Should it include music/audio cues?',
+                    'What type of video do you want?',
+                    'Who is the target audience?',
+                    'What tone/style should it use?',
+                    'Target length and platform?',
                 ];
-                chips = ['Product ad', 'Cinematic story', 'Just generate'];
+                chips = ['Product ad', 'Meme short', 'News brief'];
             }
+
             const composedPlanText = [
                 `**Plan**: ${concisePlan}`,
                 `**Question**: ${conciseQuestion}\n${questionItems.map((item) => `- ${item}`).join('\n')}`,
                 researchNote ? `**Research**: ${researchNote}` : '',
             ].filter(Boolean).join('\n\n');
 
-            console.log(`[Agent] Plan generated: ${composedPlanText.substring(0, 50)}...`);
+            console.log(`[Agent] Plan generated (${useCase}): ${composedPlanText.substring(0, 64)}...`);
 
             return {
                 type: 'plan',
@@ -461,6 +999,9 @@ Rules:
                     grounding_used: groundedResults.length > 0,
                     grounding_query: searchQuery,
                     grounding_sources: groundedResults.map((item) => item.url).slice(0, 4),
+                    use_case: useCase,
+                    intent_family: intentFamily,
+                    missing_fields: combinedMissingFields,
                 }
             };
         }
@@ -468,12 +1009,54 @@ Rules:
         // --- PHASE 2: EXECUTION (Second Turn) ---
         // We have the prompt, the previous plan (optional but good context), and the user's answer.
 
+        const executionClassification = await safeGenerate({
+            prompt: `Classify this generation request for execution.
+
+Allowed use_case values:
+${ALL_USE_CASES.join(', ')}
+
+Original request: "${prompt}"
+User reply: "${userResponse || ''}"
+Prior plan/context: "${previousPlan || ''}"
+Skill guidance:
+${skillContext || 'None'}
+
+Return strict JSON only:
+{
+  "use_case": "one allowed value",
+  "intent_family": "commercial|creative|editorial|informative|entertainment|institutional|impact|content|general",
+  "confidence": 0.0,
+  "missing_fields": ["field1","field2"]
+}`,
+            preferredModel: 'intent',
+        });
+
+        let executionRoute = {};
+        try {
+            executionRoute = JSON.parse((executionClassification.text.match(/\{[\s\S]*\}/) || [null])[0] || '{}');
+        } catch {
+            executionRoute = {};
+        }
+        const executionUseCase = forcedIntentHint || normalizeUseCase(executionRoute.use_case);
+        const executionProfile = getUseCaseProfile(executionUseCase);
+        const executionIntentFamily = String(executionRoute.intent_family || executionProfile.family || 'general')
+            .trim()
+            .toLowerCase();
+        const executionMissingFields = dedupeList(
+            Array.isArray(executionRoute.missing_fields) ? executionRoute.missing_fields : [],
+            6
+        );
+
         const clarificationCheck = await safeGenerate({
             prompt: `You are validating whether we have enough details to generate a high-quality video without guessing.
 
 Original request: "${prompt}"
 User reply: "${userResponse || ''}"
 Prior plan/context: "${previousPlan || ''}"
+Use case: ${executionProfile.label}
+Use case lens: ${executionProfile.planningLens}
+Required fields: ${executionProfile.requiredFields.join(', ')}
+Current missing fields: ${executionMissingFields.join(', ') || 'none'}
 
 Return strict JSON only:
 {
@@ -482,15 +1065,13 @@ Return strict JSON only:
   "reason": "short reason",
   "question_lead": "short lead line",
   "question_items": ["question 1", "question 2", "question 3"],
-  "chips": ["short option A", "short option B", "Just generate"]
+  "chips": ["short option A", "short option B", "Just generate"],
+  "missing_fields": ["field1","field2"]
 }
 
 Rules:
 - If user reply is mostly another question, set need_clarification=true.
-- If brand/product identity is unclear, set need_clarification=true and ask:
-  1) what the business/product is
-  2) who audience is
-  3) tone/style goal
+- If required fields are missing, set need_clarification=true.
 - Prefer clarification over assumptions.
 - Keep question_items concrete and short.
 `,
@@ -503,43 +1084,48 @@ Rules:
         } catch {
             clarification = {};
         }
-        const clarificationNeeded =
-            Boolean(clarification.need_clarification) || looksLikeQuestion(userResponse);
+        const clarificationMissingFields = dedupeList(
+            Array.isArray(clarification.missing_fields) ? clarification.missing_fields : [],
+            6
+        );
+        const clarificationNeeded = Boolean(clarification.need_clarification)
+            || looksLikeQuestion(userResponse)
+            || executionMissingFields.length > 0;
         if (clarificationNeeded) {
             const questionLead = String(clarification.question_lead || 'Please confirm these details before I generate:').trim();
-            const items = Array.isArray(clarification.question_items)
-                ? clarification.question_items.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 4)
-                : [];
+            const items = dedupeList(
+                Array.isArray(clarification.question_items) ? clarification.question_items : [],
+                4
+            );
             const fallbackItems = items.length > 0
                 ? items
-                : [
-                    'What does your business/product do?',
-                    'Who is the target audience?',
-                    'What tone/style should this video use?',
-                ];
-            const compactChip = (value) => String(value || '').trim().split(/\s+/).slice(0, 6).join(' ');
+                : executionProfile.defaultQuestions.slice(0, 4);
             const chips = [
                 ...new Set(
                     (Array.isArray(clarification.chips) ? clarification.chips : [])
-                        .map((item) => compactChip(item))
+                        .map((item) => compactChipText(item))
                         .filter(Boolean)
                         .slice(0, 2)
+                        .concat((executionProfile.quickChips || []).slice(0, 2))
                         .concat('Just generate')
                 ),
             ];
             return {
                 type: 'plan',
                 content: [
-                    `**Plan**: I need a bit more context so the output is accurate and on-brand.`,
+                    `**Plan**: I need a bit more context so this ${executionProfile.label.toLowerCase()} output is accurate and useful.`,
                     `**Question**: ${questionLead}\n${fallbackItems.map((item) => `- ${item}`).join('\n')}`,
                 ].join('\n\n'),
                 metadata: {
                     thinking_line: String(clarification.reason || 'Request needs more context.').slice(0, 120),
-                    plan: 'I need a bit more context so the output is accurate and on-brand.',
+                    plan: `I need a bit more context so this ${executionProfile.label.toLowerCase()} output is accurate and useful.`,
                     question: questionLead,
                     question_items: fallbackItems,
                     chips,
                     clarification_confidence: Number(clarification.confidence || 0),
+                    use_case: executionUseCase,
+                    intent_family: executionIntentFamily,
+                    missing_fields: dedupeList([...executionMissingFields, ...clarificationMissingFields], 8),
                 },
             };
         }
@@ -553,6 +1139,9 @@ Original request: "${prompt}"
 User refinement: "${userResponse || 'None'}"
 Prior context: "${previousPlan || ''}"
 Skill guidance: "${skillContext || 'None'}"
+Use case: ${executionProfile.label}
+Use case lens: ${executionProfile.planningLens}
+Intent family: ${executionIntentFamily}
 
 Return 4 concise beats:
 1) Opening shot and framing
@@ -574,6 +1163,10 @@ Output plain text only.`,
       User's Refinement/Answer: "${userResponse}"
       Context/Plan: "${previousPlan || ''}"
       Prior Conversation Context: "${memoryContext || 'None'}"
+      Use Case: ${executionProfile.label}
+      Use Case Lens: ${executionProfile.planningLens}
+      Intent Family: ${executionIntentFamily}
+      Required Focus Fields: ${executionProfile.requiredFields.join(', ')}
       Skill Guidance:
       ${skillContext || 'None'}
       Smart Camera Planner:
@@ -599,6 +1192,8 @@ Output plain text only.`,
       - Keep language concrete and visually testable.
       - Mention camera movement and lighting explicitly.
       - If user adds extra instructions, prioritize them over defaults.
+      - Align script structure with this use case:
+        ${executionProfile.label} -> ${executionProfile.planningLens}
       - Keep total length under 180 words.
       - Output ONLY the refined prompt text.`,
                 preferredModel: 'analysis',
@@ -614,6 +1209,8 @@ Output plain text only.`,
                 content: `**Refined Prompt**\n${finalPrompt}`,
                 metadata: {
                     enhanced_prompt: finalPrompt,
+                    use_case: executionUseCase,
+                    intent_family: executionIntentFamily,
                 },
             };
         }
@@ -773,7 +1370,9 @@ Output plain text only.`,
 
         result.metadata = {
             ...metadata,
-            enhanced_prompt: finalPrompt
+            enhanced_prompt: finalPrompt,
+            use_case: executionUseCase,
+            intent_family: executionIntentFamily,
         };
 
         return result;

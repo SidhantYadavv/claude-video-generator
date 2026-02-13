@@ -16,17 +16,18 @@ import {
   createSharedChatSnapshot,
   createGenerateRequest,
   ensureSchema,
-  getAllAgentMemory,
+  getAgentMemoryForConversations,
+  getConversationHistoryPage,
   getPlanByCode,
   getPlanCatalog,
+  getRecentAgentMemory,
   getSharedChatSnapshot,
+  getSuccessfulVideoRequestsForConversations,
   getUserByClerkId,
   getUserByEmail,
   getUserByStripeCustomerId,
   getSubscriptionStatus,
   getTopRatedGeneratePatterns,
-  getRecentAgentMemory,
-  getSuccessfulVideoRequests,
   markStripeWebhookEventProcessed,
   markGenerateFailure,
   markGenerateSuccess,
@@ -602,16 +603,44 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
   try {
     const offset = Math.max(0, Number(req.query.offset || 0));
     const limit = Math.min(20, Math.max(1, Number(req.query.limit || 6)));
+    const messageLimit = Math.min(80, Math.max(8, Number(req.query.messageLimit || 28)));
     const { userId } = getAuth(req);
     if (!userId) {
       res.status(401).send('Unauthorized');
       return;
     }
     await syncAuthenticatedUser(userId);
+    const conversationPage = await getConversationHistoryPage({ clerkUserId: userId, offset, limit });
+    const conversationRows = Array.isArray(conversationPage?.rows) ? conversationPage.rows : [];
+    const conversationIds = conversationRows
+      .map((row) => String(row?.conversation_id || '').trim())
+      .filter(Boolean);
 
+    if (conversationIds.length === 0) {
+      res.json({
+        chats: [],
+        page: {
+          offset,
+          limit,
+          hasMore: Boolean(conversationPage?.hasMore),
+          nextOffset: Number(conversationPage?.nextOffset || offset),
+        },
+      });
+      return;
+    }
+
+    const perConversationFetchCap = Math.min(240, Math.max(messageLimit + 16, Math.round(messageLimit * 1.75)));
     const [memoryEntries, videoRequests] = await Promise.all([
-      getAllAgentMemory({ clerkUserId: userId, limit: 600 }),
-      getSuccessfulVideoRequests({ clerkUserId: userId, limit: 250 }),
+      getAgentMemoryForConversations({
+        clerkUserId: userId,
+        conversationIds,
+        maxMessagesPerConversation: perConversationFetchCap,
+      }),
+      getSuccessfulVideoRequestsForConversations({
+        clerkUserId: userId,
+        conversationIds,
+        maxVideosPerConversation: perConversationFetchCap,
+      }),
     ]);
 
     const events = [];
@@ -680,6 +709,7 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
           id: conversationId,
           title: 'New Story',
           firstAt: null,
+          lastAt: null,
           messages: [],
         });
       }
@@ -690,6 +720,9 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
       const chat = ensureChat(event.conversationId);
       if (!chat.firstAt || new Date(event.createdAt) < new Date(chat.firstAt)) {
         chat.firstAt = event.createdAt;
+      }
+      if (!chat.lastAt || new Date(event.createdAt) > new Date(chat.lastAt)) {
+        chat.lastAt = event.createdAt;
       }
 
       const ts = formatTimestamp(event.createdAt);
@@ -741,16 +774,35 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
         });
       }
     }
-
-    const allChats = Array.from(chatsById.values())
-      .sort((a, b) => new Date(b.firstAt || 0).getTime() - new Date(a.firstAt || 0).getTime())
-      .map(({ firstAt: _firstAt, ...chat }) => chat);
-    const chats = allChats.slice(offset, offset + limit);
-    const hasMore = offset + chats.length < allChats.length;
+    const chats = conversationIds.map((conversationId) => ensureChat(conversationId)).map((chat) => {
+      const trimmedMessages = chat.messages.length > messageLimit
+        ? chat.messages.slice(-messageLimit)
+        : chat.messages;
+      let title = chat.title;
+      if (!title || title === 'New Story') {
+        const titleCandidate = trimmedMessages.find((message) => message.type === 'video' && message.prompt)?.prompt
+          || trimmedMessages.find((message) => message.type === 'user_reply' && message.prompt)?.prompt
+          || trimmedMessages.find((message) => message.type === 'video' && message.videoUrl)?.prompt
+          || '';
+        if (titleCandidate) {
+          title = titleCandidate.length > 28 ? `${titleCandidate.slice(0, 28)}...` : titleCandidate;
+        }
+      }
+      return {
+        id: chat.id,
+        title: title || 'New Story',
+        messages: trimmedMessages,
+      };
+    });
 
     res.json({
       chats,
-      page: { offset, limit, hasMore, nextOffset: offset + chats.length },
+      page: {
+        offset,
+        limit,
+        hasMore: Boolean(conversationPage?.hasMore),
+        nextOffset: Number(conversationPage?.nextOffset || (offset + chats.length)),
+      },
     });
   } catch (error) {
     console.error('History Error:', error);
@@ -1297,6 +1349,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
     watermark,
     skillIds,
     customSkillPrompt,
+    intentHint,
     referenceImageUri,
     referenceImageMimeType,
     conversationId = 'default',
@@ -1438,6 +1491,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       promptEnhancement,
       watermark,
       skillContext: combinedSkillContext,
+      intentHint,
       referenceImageUri,
       referenceImageMimeType,
       outputStorageUri,
@@ -1478,6 +1532,9 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         questionItems: Array.isArray(result?.metadata?.question_items) ? result.metadata.question_items : [],
         chips: Array.isArray(result?.metadata?.chips) ? result.metadata.chips : [],
         researchNote: result?.metadata?.research_note || '',
+        useCase: result?.metadata?.use_case || 'other',
+        intentFamily: result?.metadata?.intent_family || 'general',
+        missingFields: Array.isArray(result?.metadata?.missing_fields) ? result.metadata.missing_fields : [],
         grounding: {
           used: Boolean(result?.metadata?.grounding_used),
           query: result?.metadata?.grounding_query || '',
@@ -1494,6 +1551,8 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         type: 'preview',
         content: result.content,
         refinedPrompt: result?.metadata?.enhanced_prompt || '',
+        useCase: result?.metadata?.use_case || 'other',
+        intentFamily: result?.metadata?.intent_family || 'general',
       });
       return;
     }
@@ -1562,6 +1621,8 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
             description: result?.metadata?.description || '',
           },
           creditsCost: estimatedCredits,
+          useCase: result?.metadata?.use_case || 'other',
+          intentFamily: result?.metadata?.intent_family || 'general',
         });
         return;
       }

@@ -6,6 +6,8 @@ import './index.css'
 import App from './App.jsx'
 
 const clerkPublishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
+const clerkDomain = String(import.meta.env.VITE_CLERK_DOMAIN || '').trim();
+const clerkProxyUrl = String(import.meta.env.VITE_CLERK_PROXY_URL || '').trim();
 
 if (!clerkPublishableKey) {
   console.error('Missing VITE_CLERK_PUBLISHABLE_KEY in .env');
@@ -21,6 +23,8 @@ const ClerkWithRoutes = () => {
       signInUrl="/sign-in"
       signUpUrl="/sign-up"
       afterSignOutUrl="/"
+      {...(clerkDomain ? { domain: clerkDomain } : {})}
+      {...(clerkProxyUrl ? { proxyUrl: clerkProxyUrl } : {})}
     >
       <App />
     </ClerkProvider>

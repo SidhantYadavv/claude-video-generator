@@ -1,15 +1,58 @@
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap');
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
-  background-color: #0B0E14;
-  color: #E2E8F0;
+  --bg-deep: #060b14;
+  --bg-panel: #101827;
+  --ink: #e5edf8;
+  --muted: #8ea2c0;
+  --stroke: rgba(148, 163, 184, 0.25);
+  background-color: var(--bg-deep);
+  color: var(--ink);
 }
 
 body {
   margin: 0;
   min-height: 100vh;
+  font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+  background:
+    radial-gradient(1200px 600px at 15% -20%, rgba(0, 208, 255, 0.12), transparent 65%),
+    radial-gradient(1000px 500px at 90% -10%, rgba(86, 100, 255, 0.14), transparent 70%),
+    var(--bg-deep);
+  color: var(--ink);
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-family: 'Space Grotesk', 'Plus Jakarta Sans', sans-serif;
+  letter-spacing: -0.01em;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.35);
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.45);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(125, 145, 171, 0.55);
 }
 
 @layer utilities {

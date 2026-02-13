@@ -1,0 +1,43 @@
+export const INTENT_MODE_OPTIONS = [
+  { value: 'auto', label: 'Auto Detect', shortLabel: 'Auto' },
+  { value: 'product_marketing', label: 'Product Marketing', shortLabel: 'Marketing' },
+  { value: 'performance_ads', label: 'Performance Ads', shortLabel: 'Ads' },
+  { value: 'promotional_offer', label: 'Promotional Offer', shortLabel: 'Promo' },
+  { value: 'brand_story', label: 'Brand Story', shortLabel: 'Brand' },
+  { value: 'ecommerce_listing', label: 'Ecommerce Listing', shortLabel: 'Ecommerce' },
+  { value: 'real_estate_listing', label: 'Real Estate Listing', shortLabel: 'Real Estate' },
+  { value: 'app_saas_demo', label: 'App / SaaS Demo', shortLabel: 'SaaS' },
+  { value: 'corporate_explainer', label: 'Corporate Explainer', shortLabel: 'Explainer' },
+  { value: 'recruitment', label: 'Recruitment', shortLabel: 'Recruiting' },
+  { value: 'event_promo', label: 'Event Promotion', shortLabel: 'Event' },
+  { value: 'testimonial_case_study', label: 'Testimonial / Case Study', shortLabel: 'Testimonial' },
+  { value: 'social_short', label: 'Social Short', shortLabel: 'Social' },
+  { value: 'meme_trend', label: 'Meme / Trend', shortLabel: 'Meme' },
+  { value: 'news_update', label: 'News Update', shortLabel: 'News' },
+  { value: 'educational_tutorial', label: 'Educational Tutorial', shortLabel: 'Tutorial' },
+  { value: 'cinematic_story', label: 'Cinematic Story', shortLabel: 'Cinematic' },
+  { value: 'documentary', label: 'Documentary', shortLabel: 'Documentary' },
+  { value: 'music_visualizer', label: 'Music Visualizer', shortLabel: 'Music' },
+  { value: 'gaming_hype', label: 'Gaming Hype', shortLabel: 'Gaming' },
+  { value: 'travel_highlight', label: 'Travel Highlight', shortLabel: 'Travel' },
+  { value: 'nonprofit_fundraising', label: 'Nonprofit / Fundraising', shortLabel: 'Fundraising' },
+  { value: 'podcast_clip', label: 'Podcast Clip', shortLabel: 'Podcast' },
+  { value: 'internal_announcement', label: 'Internal Announcement', shortLabel: 'Internal' },
+  { value: 'public_service_announcement', label: 'Public Service Announcement', shortLabel: 'PSA' },
+  { value: 'healthcare_communication', label: 'Healthcare Communication', shortLabel: 'Healthcare' },
+  { value: 'financial_services', label: 'Financial Services', shortLabel: 'Finance' },
+  { value: 'sports_highlight', label: 'Sports Highlight', shortLabel: 'Sports' },
+  { value: 'legal_explainer', label: 'Legal Explainer', shortLabel: 'Legal' },
+  { value: 'restaurant_hospitality', label: 'Restaurant / Hospitality', shortLabel: 'Hospitality' },
+  { value: 'automotive_showcase', label: 'Automotive Showcase', shortLabel: 'Automotive' },
+  { value: 'fashion_beauty', label: 'Fashion / Beauty', shortLabel: 'Fashion' },
+  { value: 'ugc_creator', label: 'UGC Creator Style', shortLabel: 'UGC' },
+  { value: 'crisis_response', label: 'Crisis Response', shortLabel: 'Crisis' },
+  { value: 'product_support', label: 'Product Support', shortLabel: 'Support' },
+  { value: 'other', label: 'General', shortLabel: 'General' },
+];
+
+export const getIntentModeLabel = (value = 'auto') => {
+  const option = INTENT_MODE_OPTIONS.find((item) => item.value === value);
+  return option ? option.label : 'Auto Detect';
+};

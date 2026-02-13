@@ -162,9 +162,9 @@ function BillingPage() {
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div>
             <p className="text-xs uppercase tracking-[0.24em] text-cyan-300/80">Billing Center</p>
-            <h1 className="mt-2 text-4xl font-semibold tracking-tight">Your subscription</h1>
+            <h1 className="mt-2 text-4xl font-semibold tracking-tight">Billing and usage</h1>
             <p className="mt-2 text-sm text-slate-300">
-              One free 8-second trial. Upgrade for recurring generation capacity and 4K output.
+              One free 8-second trial render, then upgrade to recurring credits and 4K output tiers.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -183,6 +183,28 @@ function BillingPage() {
             </button>
           </div>
         </div>
+
+        <section className="mt-5 grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+            <p className="text-[11px] uppercase tracking-[0.18em] text-slate-400">Plan</p>
+            <p className="mt-2 text-xl font-semibold">{currentPlanLabel}</p>
+            <p className="mt-1 text-xs text-slate-400">{currentPlanTagline}</p>
+          </div>
+          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+            <p className="text-[11px] uppercase tracking-[0.18em] text-slate-400">This period</p>
+            <p className="mt-2 text-xl font-semibold">
+              {usageUsed}/{usageLimit == null ? 'Unlimited' : usageLimit} {usageUnit}
+            </p>
+            <p className="mt-1 text-xs text-slate-400">Updated in near real-time after successful renders.</p>
+          </div>
+          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+            <p className="text-[11px] uppercase tracking-[0.18em] text-slate-400">Next renewal</p>
+            <p className="mt-2 text-xl font-semibold">{formatDate(status?.periodEnd)}</p>
+            <p className="mt-1 text-xs text-slate-400">
+              {currentPlanAmount ? `${formatAmount(currentPlanAmount)} / ${currentPlanInterval}` : 'No recurring charge yet'}
+            </p>
+          </div>
+        </section>
 
         <section className="mt-8 rounded-3xl border border-white/10 bg-gradient-to-br from-slate-900/95 via-slate-900/90 to-[#10203a] p-5 shadow-2xl md:p-7">
           {loading ? (

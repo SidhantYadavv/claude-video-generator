@@ -33,6 +33,7 @@ export const generateVideo = async ({
     prompt,
     userResponse, // New param
     previousPlan, // New param
+    intentHint,
     conversationId,
     previewOnly,
     refinedPrompt,
@@ -65,6 +66,7 @@ export const generateVideo = async ({
                 prompt,
                 userResponse,
                 previousPlan,
+                intentHint,
                 conversationId,
                 previewOnly,
                 refinedPrompt,
@@ -208,19 +210,22 @@ export const rateVideo = async ({ requestId, rating, getToken }) => {
     return response.json();
 };
 
-export const fetchHistory = async ({ getToken, offset = 0, limit = 6 }) => {
+export const fetchHistory = async ({ getToken, offset = 0, limit = 6, messageLimit = 18 }) => {
     const apiBase = import.meta.env.VITE_API_BASE_URL || '';
     const token = await getAuthTokenWithRetry(getToken);
     if (!token) {
         throw new Error('Unauthorized: missing auth token. Please sign in again.');
     }
 
-    const response = await fetch(`${apiBase}/api/history?offset=${encodeURIComponent(offset)}&limit=${encodeURIComponent(limit)}`, {
-        method: 'GET',
-        headers: {
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    const response = await fetch(
+        `${apiBase}/api/history?offset=${encodeURIComponent(offset)}&limit=${encodeURIComponent(limit)}&messageLimit=${encodeURIComponent(messageLimit)}`,
+        {
+            method: 'GET',
+            headers: {
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
         },
-    });
+    );
 
     if (!response.ok) {
         const errorText = await response.text();

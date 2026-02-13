@@ -150,6 +150,10 @@ export async function ensureSchema() {
       ALTER TABLE generate_requests
       ADD COLUMN IF NOT EXISTS credits_cost INTEGER NOT NULL DEFAULT 0;
 
+      CREATE INDEX IF NOT EXISTS idx_generate_requests_user_succeeded_event_desc
+      ON generate_requests (clerk_user_id, conversation_id, COALESCE(completed_at, created_at) DESC)
+      WHERE status = 'succeeded' AND video_uri IS NOT NULL;
+
       CREATE TABLE IF NOT EXISTS agent_memory_entries (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         clerk_user_id TEXT NOT NULL,
@@ -161,6 +165,9 @@ export async function ensureSchema() {
 
       CREATE INDEX IF NOT EXISTS idx_agent_memory_user_conversation_created
       ON agent_memory_entries (clerk_user_id, conversation_id, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_agent_memory_user_created
+      ON agent_memory_entries (clerk_user_id, created_at DESC);
 
       CREATE TABLE IF NOT EXISTS plans (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -893,6 +900,153 @@ export async function getAllAgentMemory({ clerkUserId, limit = 800 }) {
     LIMIT $2
   `,
     [clerkUserId, safeLimit]
+  );
+  return result?.rows || [];
+}
+
+export async function getConversationHistoryPage({ clerkUserId, offset = 0, limit = 6 }) {
+  if (!clerkUserId) return { rows: [], hasMore: false, nextOffset: 0 };
+  const safeOffset = Math.max(0, Number(offset) || 0);
+  const safeLimit = Math.max(1, Math.min(Number(limit) || 6, 20));
+  const requestLimit = safeLimit + 1;
+  const result = await safeQuery(
+    `
+    WITH combined_events AS (
+      SELECT conversation_id, created_at AS event_at
+      FROM agent_memory_entries
+      WHERE clerk_user_id = $1
+      UNION ALL
+      SELECT conversation_id, COALESCE(completed_at, created_at) AS event_at
+      FROM generate_requests
+      WHERE clerk_user_id = $1
+        AND status = 'succeeded'
+        AND video_uri IS NOT NULL
+    ),
+    ranked_conversations AS (
+      SELECT
+        conversation_id,
+        MAX(event_at) AS last_event_at
+      FROM combined_events
+      GROUP BY conversation_id
+    ),
+    ordered_conversations AS (
+      SELECT conversation_id, last_event_at
+      FROM ranked_conversations
+      ORDER BY last_event_at DESC
+      OFFSET $2
+      LIMIT $3
+    )
+    SELECT conversation_id, last_event_at
+    FROM ordered_conversations
+    ORDER BY last_event_at DESC
+  `,
+    [clerkUserId, safeOffset, requestLimit]
+  );
+  const rows = result?.rows || [];
+  const hasMore = rows.length > safeLimit;
+  const pagedRows = hasMore ? rows.slice(0, safeLimit) : rows;
+  return {
+    rows: pagedRows,
+    hasMore,
+    nextOffset: safeOffset + pagedRows.length,
+  };
+}
+
+export async function getAgentMemoryForConversations({
+  clerkUserId,
+  conversationIds = [],
+  maxMessagesPerConversation = 48,
+}) {
+  if (!clerkUserId || !Array.isArray(conversationIds) || conversationIds.length === 0) return [];
+  const normalizedConversationIds = Array.from(
+    new Set(
+      conversationIds
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+    )
+  );
+  if (normalizedConversationIds.length === 0) return [];
+  const safeMaxPerConversation = Math.max(8, Math.min(Number(maxMessagesPerConversation) || 48, 240));
+  const result = await safeQuery(
+    `
+    WITH ranked AS (
+      SELECT
+        conversation_id,
+        role,
+        content,
+        created_at,
+        ROW_NUMBER() OVER (
+          PARTITION BY conversation_id
+          ORDER BY created_at DESC
+        ) AS rn
+      FROM agent_memory_entries
+      WHERE clerk_user_id = $1
+        AND conversation_id = ANY($2::text[])
+        AND role IN ('user_prompt', 'agent_plan', 'user_reply', 'final_prompt')
+    )
+    SELECT conversation_id, role, content, created_at
+    FROM ranked
+    WHERE rn <= $3
+    ORDER BY created_at ASC
+  `,
+    [clerkUserId, normalizedConversationIds, safeMaxPerConversation]
+  );
+  return result?.rows || [];
+}
+
+export async function getSuccessfulVideoRequestsForConversations({
+  clerkUserId,
+  conversationIds = [],
+  maxVideosPerConversation = 32,
+}) {
+  if (!clerkUserId || !Array.isArray(conversationIds) || conversationIds.length === 0) return [];
+  const normalizedConversationIds = Array.from(
+    new Set(
+      conversationIds
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+    )
+  );
+  if (normalizedConversationIds.length === 0) return [];
+  const safeMaxPerConversation = Math.max(4, Math.min(Number(maxVideosPerConversation) || 32, 120));
+  const result = await safeQuery(
+    `
+    WITH ranked AS (
+      SELECT
+        id,
+        conversation_id,
+        prompt,
+        user_response,
+        video_uri,
+        rating,
+        created_at,
+        completed_at,
+        COALESCE(completed_at, created_at) AS event_at,
+        ROW_NUMBER() OVER (
+          PARTITION BY conversation_id
+          ORDER BY COALESCE(completed_at, created_at) DESC
+        ) AS rn
+      FROM generate_requests
+      WHERE clerk_user_id = $1
+        AND conversation_id = ANY($2::text[])
+        AND status = 'succeeded'
+        AND video_uri IS NOT NULL
+    )
+    SELECT
+      id,
+      conversation_id,
+      prompt,
+      user_response,
+      video_uri,
+      rating,
+      created_at,
+      completed_at,
+      event_at
+    FROM ranked
+    WHERE rn <= $3
+    ORDER BY event_at ASC
+  `,
+    [clerkUserId, normalizedConversationIds, safeMaxPerConversation]
   );
   return result?.rows || [];
 }

@@ -6,6 +6,7 @@ import { generateVideo, fetchHistory, bootstrapUser, fetchSkills, createShare, u
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth, useClerk, UserButton } from '@clerk/clerk-react';
 import { estimateGenerationCredits } from '../utils/credits';
+import { getIntentModeLabel } from '../constants/intentModes';
 
 function Studio() {
     const defaultChat = { id: 'default', title: 'New Story', messages: [] };
@@ -75,6 +76,7 @@ function Studio() {
     const [targetLength, setTargetLength] = useState(8);
     const [stitchTransition, setStitchTransition] = useState('cut');
     const [voiceoverMap, setVoiceoverMap] = useState('');
+    const [intentHint, setIntentHint] = useState('auto');
     const { getToken, isSignedIn } = useAuth();
     const { openSignIn } = useClerk();
 
@@ -326,6 +328,7 @@ function Studio() {
                     watermark,
                     skillIds: selectedSkillIds,
                     customSkillPrompt,
+                    intentHint,
                     referenceImageUri: referenceImage?.gcsUri,
                     referenceImageMimeType: referenceImage?.mimeType,
                     getToken,
@@ -346,6 +349,9 @@ function Studio() {
                                 preview.researchNote ? `**Research**: ${preview.researchNote}` : null,
                             ].filter(Boolean).join('\n\n') || preview.content,
                             thinkingLine: preview.thinking || '',
+                            useCase: preview.useCase || '',
+                            intentFamily: preview.intentFamily || '',
+                            missingFields: Array.isArray(preview.missingFields) ? preview.missingFields : [],
                             timestamp: toTimestamp(),
                         });
                         return { ...chat, messages: nextMessages };
@@ -416,6 +422,7 @@ function Studio() {
                         watermark,
                         skillIds: selectedSkillIds,
                         customSkillPrompt,
+                        intentHint,
                         referenceImageUri: referenceImage?.gcsUri,
                         referenceImageMimeType: referenceImage?.mimeType,
                     getToken,
@@ -435,6 +442,9 @@ function Studio() {
                                 result.researchNote ? `**Research**: ${result.researchNote}` : null,
                             ].filter(Boolean).join('\n\n') || result.content,
                             thinkingLine: result.thinking || '',
+                            useCase: result.useCase || '',
+                            intentFamily: result.intentFamily || '',
+                            missingFields: Array.isArray(result.missingFields) ? result.missingFields : [],
                             timestamp: toTimestamp(),
                         });
                         return { ...chat, messages: filtered };
@@ -531,6 +541,7 @@ function Studio() {
                                 watermark,
                                 skillIds: selectedSkillIds,
                                 customSkillPrompt,
+                                intentHint,
                                 referenceImageUri: referenceImage?.gcsUri,
                                 referenceImageMimeType: referenceImage?.mimeType,
                                 getToken,
@@ -710,6 +721,7 @@ function Studio() {
                 watermark,
                 skillIds: selectedSkillIds,
                 customSkillPrompt,
+                intentHint,
                 referenceImageUri: referenceImage?.gcsUri,
                 referenceImageMimeType: referenceImage?.mimeType,
                 getToken,
@@ -739,10 +751,15 @@ function Studio() {
                             type: 'agent_plan',
                             text: [
                                 result.plan ? `**Plan**: ${result.plan}` : null,
-                                result.question ? `**Question**: ${result.question}` : null,
+                                result.question
+                                    ? `**Question**: ${result.question}${Array.isArray(result.questionItems) && result.questionItems.length > 0 ? `\n${result.questionItems.map((item) => `- ${item}`).join('\n')}` : ''}`
+                                    : null,
                                 result.researchNote ? `**Research**: ${result.researchNote}` : null,
                             ].filter(Boolean).join('\n\n') || result.content,
                             thinkingLine: result.thinking || '',
+                            useCase: result.useCase || '',
+                            intentFamily: result.intentFamily || '',
+                            missingFields: Array.isArray(result.missingFields) ? result.missingFields : [],
                             timestamp: toTimestamp()
                         });
                         return { ...chat, messages: updatedMessages };
@@ -1037,6 +1054,7 @@ function Studio() {
                 watermark,
                 skillIds: selectedSkillIds,
                 customSkillPrompt,
+                intentHint,
                 referenceImageUri: referenceImage?.gcsUri,
                 referenceImageMimeType: referenceImage?.mimeType,
                 getToken,
@@ -1113,6 +1131,7 @@ function Studio() {
                 watermark,
                 skillIds: selectedSkillIds,
                 customSkillPrompt,
+                intentHint,
                 referenceImageUri: referenceImage?.gcsUri,
                 referenceImageMimeType: referenceImage?.mimeType,
                 getToken,
@@ -1277,7 +1296,7 @@ function Studio() {
     };
 
     const loadHistoryPage = async ({ offset = 0, append = false }) => {
-        const data = await fetchHistory({ getToken, offset, limit: 6 });
+        const data = await fetchHistory({ getToken, offset, limit: 6, messageLimit: 18 });
         if (Array.isArray(data?.chats)) {
             setChats((prev) => {
                 if (!append) return data.chats.length > 0 ? data.chats : [defaultChat];
@@ -1291,7 +1310,6 @@ function Studio() {
             setHistoryNextOffset(Number(data?.page?.nextOffset || 0));
             if (!append && data.chats.length > 0) {
                 setCurrentChatId(data.chats[0].id);
-                await hydrateChatVideos(data.chats[0].id, data.chats[0]);
             }
         }
     };
@@ -1442,29 +1460,45 @@ function Studio() {
 
             {/* Main Content Area */}
             <div className="flex-1 flex flex-col relative h-full overflow-hidden">
-                {/* Top Right Controls - Absolute */}
-                <div className="absolute top-4 right-4 z-50 flex gap-2 items-center pointer-events-auto">
-                    <div className="rounded-full border border-emerald-300/35 bg-emerald-900/30 px-3 py-1 text-xs text-emerald-100">
-                        {creditLimit != null ? `Credits ${usedCredits}/${creditLimit}` : `Credits ${usedCredits}`}
-                    </div>
-                    <button
-                        onClick={() => navigate('/billing')}
-                        className="bg-white/10 text-white px-4 py-1.5 rounded-full text-sm font-semibold hover:bg-white/20 transition-colors border border-white/20"
-                    >
-                        Billing
-                    </button>
-                    <button
-                        onClick={handleShare}
-                        className="bg-white text-black px-4 py-1.5 rounded-full text-sm font-semibold hover:bg-gray-200 transition-colors"
-                    >
-                        Share
-                    </button>
-                    <div className="ml-2">
-                        <UserButton afterSignOutUrl="/" />
+                <div className="absolute inset-x-0 top-3 z-50 px-4 md:px-6 pointer-events-none">
+                    <div className="pointer-events-auto rounded-2xl border border-white/10 bg-[#0a1324]/82 backdrop-blur-xl px-4 py-3 shadow-xl">
+                        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                            <div className="min-w-0">
+                                <p className="text-[11px] uppercase tracking-[0.2em] text-cyan-300/80">Studio Workspace</p>
+                                <div className="flex items-center gap-2 mt-1">
+                                    <h1 className="truncate text-lg font-semibold text-white">
+                                        {currentChat?.title || 'New Story'}
+                                    </h1>
+                                    <span className="rounded-full border border-cyan-300/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] uppercase tracking-wide text-cyan-100">
+                                        {getIntentModeLabel(intentHint)}
+                                    </span>
+                                </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 md:justify-end">
+                                <div className="rounded-full border border-emerald-300/35 bg-emerald-900/30 px-3 py-1 text-xs text-emerald-100">
+                                    {creditLimit != null ? `Credits ${usedCredits}/${creditLimit}` : `Credits ${usedCredits}`}
+                                </div>
+                                <button
+                                    onClick={() => navigate('/billing')}
+                                    className="rounded-full border border-white/20 px-4 py-1.5 text-sm font-semibold text-white transition hover:bg-white/10"
+                                >
+                                    Billing
+                                </button>
+                                <button
+                                    onClick={handleShare}
+                                    className="rounded-full bg-white px-4 py-1.5 text-sm font-semibold text-black transition hover:bg-gray-200"
+                                >
+                                    Share
+                                </button>
+                                <div className="ml-1">
+                                    <UserButton afterSignOutUrl="/" />
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
                 {shareStatus && (
-                    <div className="absolute top-16 right-4 z-50 rounded-md border border-white/15 bg-black/70 px-3 py-2 text-xs text-white">
+                    <div className="absolute top-20 right-5 z-50 rounded-md border border-white/15 bg-black/70 px-3 py-2 text-xs text-white">
                         {shareStatus}
                     </div>
                 )}
@@ -1500,6 +1534,7 @@ function Studio() {
                 )}
                 <BottomBar
                     prompt={prompt} setPrompt={setPrompt}
+                    intentHint={intentHint} setIntentHint={setIntentHint}
                     model={model} setModel={setModel}
                     ratio={ratio} setRatio={setRatio}
                     duration={duration} setDuration={setDuration}

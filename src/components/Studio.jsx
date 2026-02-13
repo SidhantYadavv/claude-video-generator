@@ -106,6 +106,9 @@ function Studio() {
     const usedCredits = Number(subscriptionStatus?.usage?.used || 0);
     const creditLimit = subscriptionStatus?.usage?.limit == null ? null : Number(subscriptionStatus.usage.limit || 0);
     const remainingCredits = creditLimit == null ? null : Math.max(0, creditLimit - usedCredits);
+    const availableCredits = subscriptionStatus?.remainingCredits == null
+        ? remainingCredits
+        : Number(subscriptionStatus.remainingCredits || 0);
 
     const loadPromptTemplates = () => {
         try {
@@ -1478,7 +1481,7 @@ function Studio() {
                             </div>
                             <div className="flex flex-wrap items-center gap-2 md:justify-end">
                                 <div className="rounded-full border border-emerald-300/35 bg-emerald-900/30 px-3 py-1 text-xs text-emerald-100">
-                                    {creditLimit != null ? `Credits ${usedCredits}/${creditLimit}` : `Credits ${usedCredits}`}
+                                    {availableCredits != null ? `Credits ${availableCredits}` : 'Credits --'}
                                 </div>
                                 <button
                                     onClick={() => navigate('/billing')}

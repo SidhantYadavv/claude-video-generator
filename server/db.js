@@ -6,7 +6,7 @@ const shouldUseSsl = process.env.PGSSL === 'true';
 const useIamAuth = process.env.USE_IAM_AUTH === 'true';
 const defaultTrialDays = Number(process.env.DEFAULT_TRIAL_DAYS || 14);
 const defaultTrialVideoLimit = Number(process.env.TRIAL_VIDEO_GENERATIONS_LIMIT || 1);
-const defaultTrialCreditsLimit = Number(process.env.TRIAL_MONTHLY_CREDITS_LIMIT || 80);
+const defaultTrialCreditsLimit = Number(process.env.TRIAL_MONTHLY_CREDITS_LIMIT || 300);
 const defaultTrialSecondsLimit = Number(process.env.TRIAL_GENERATION_SECONDS_LIMIT || 240);
 const defaultTrialStorageMbLimit = Number(process.env.TRIAL_STORAGE_MB_LIMIT || 2048);
 const starterVideoLimit = Number(process.env.STARTER_VIDEO_GENERATIONS_LIMIT || 80);
@@ -1266,6 +1266,50 @@ async function ensureUsagePeriodRow(subscription) {
   );
 }
 
+async function createFreeTrialIfMissing(clerkUserId) {
+  if (!clerkUserId) return;
+  await safeQuery(
+    `
+    WITH active_existing AS (
+      SELECT 1
+      FROM subscriptions
+      WHERE user_id = $1
+        AND status IN ('trialing', 'active', 'past_due')
+      LIMIT 1
+    ),
+    selected_plan AS (
+      SELECT id, trial_days
+      FROM plans
+      WHERE code = 'free_trial'
+      LIMIT 1
+    )
+    INSERT INTO subscriptions (
+      user_id,
+      plan_id,
+      status,
+      provider,
+      started_at,
+      trial_end_at,
+      current_period_start,
+      current_period_end
+    )
+    SELECT
+      $1,
+      p.id,
+      'trialing',
+      'internal',
+      NOW(),
+      NOW() + (p.trial_days || ' days')::interval,
+      NOW(),
+      NOW() + (p.trial_days || ' days')::interval
+    FROM selected_plan p
+    WHERE NOT EXISTS (SELECT 1 FROM active_existing)
+    ON CONFLICT DO NOTHING
+  `,
+    [clerkUserId]
+  );
+}
+
 export async function checkGenerateAllowed({ clerkUserId, requiredCredits = 0 }) {
   if (!clerkUserId) {
     return { allowed: true };
@@ -1273,9 +1317,24 @@ export async function checkGenerateAllowed({ clerkUserId, requiredCredits = 0 })
 
   await ensureFreeTrialSubscription(clerkUserId);
   await enforceSingleActiveSubscription(clerkUserId);
-  const subscription = await getActiveSubscription(clerkUserId);
+  let subscription = await getActiveSubscription(clerkUserId);
   if (!subscription) {
-    return { allowed: false, reason: 'No active subscription found for this user.' };
+    // Recovery path: if provisioning raced or failed silently, create free trial once and re-check.
+    await createFreeTrialIfMissing(clerkUserId);
+    await ensureFreeTrialSubscription(clerkUserId);
+    subscription = await getActiveSubscription(clerkUserId);
+  }
+  if (!subscription) {
+    // Avoid hard-blocking freshly signed-up users during provisioning races.
+    return {
+      allowed: true,
+      reason: null,
+      usage: { used: 0, limit: defaultTrialCreditsLimit },
+      estimatedCost: Math.max(0, Number(requiredCredits || 0)),
+      remaining: defaultTrialCreditsLimit,
+      subscriptionId: null,
+      planCode: 'free_trial',
+    };
   }
 
   const now = new Date();
@@ -1340,13 +1399,24 @@ export async function getSubscriptionStatus({ clerkUserId }) {
 
   await ensureFreeTrialSubscription(clerkUserId);
   await enforceSingleActiveSubscription(clerkUserId);
-  const subscription = await getActiveSubscription(clerkUserId);
+  let subscription = await getActiveSubscription(clerkUserId);
   if (!subscription) {
+    await createFreeTrialIfMissing(clerkUserId);
+    await ensureFreeTrialSubscription(clerkUserId);
+    subscription = await getActiveSubscription(clerkUserId);
+  }
+  if (!subscription) {
+    // Graceful fallback for newly provisioned accounts before subscription rows settle.
     return {
-      hasSubscription: false,
-      allowed: false,
-      reason: 'No active subscription found for this user.',
-      usage: { used: 0, limit: null },
+      hasSubscription: true,
+      allowed: true,
+      reason: null,
+      planCode: 'free_trial',
+      status: 'trialing',
+      periodEnd: null,
+      usage: { used: 0, limit: defaultTrialCreditsLimit },
+      usageUnit: 'credits',
+      remainingCredits: defaultTrialCreditsLimit,
     };
   }
 

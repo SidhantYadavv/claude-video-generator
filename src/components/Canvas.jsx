@@ -200,6 +200,27 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                         );
                     }
 
+                    if (msg.type === 'agent_answer') {
+                        return (
+                            <div key={msg.id} className="group animate-in fade-in slide-in-from-bottom-8 duration-700 ease-out flex w-full justify-start">
+                                <div className="max-w-3xl bg-cyan-950/40 border border-cyan-500/30 backdrop-blur-md rounded-2xl p-5 shadow-xl">
+                                    <div className="flex items-center gap-2 mb-2">
+                                        <span className="text-[11px] uppercase tracking-wider text-cyan-200 font-semibold">Assistant Answer</span>
+                                        <span className="text-[10px] text-gray-500">{msg.timestamp}</span>
+                                    </div>
+                                    {msg.thinkingLine && (
+                                        <div className="text-[11px] uppercase tracking-wider text-cyan-300/90 font-semibold mb-2">
+                                            {msg.thinkingLine}
+                                        </div>
+                                    )}
+                                    <p className="text-cyan-100 text-sm leading-6 whitespace-pre-wrap">
+                                        {msg.text}
+                                    </p>
+                                </div>
+                            </div>
+                        );
+                    }
+
                     if (msg.type === 'refined_prompt') {
                         const promptBlocks = parsePromptBlocks(msg.text || '');
                         return (

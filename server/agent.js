@@ -57,6 +57,16 @@ const looksLikeQuestion = (value = '') => {
     return /^(what|who|where|when|why|how|do|does|did|is|are|can|could|would|should)\b/.test(text);
 };
 
+const VIDEO_CREATION_PATTERN = /\b(video|ad|clip|scene|shot|render|generate|create|make|produce|edit|refine|regenerate|stitch|veo|storyboard)\b/i;
+const hasVideoCreationIntent = (value = '') => VIDEO_CREATION_PATTERN.test(String(value || ''));
+
+const normalizeTextKey = (value = '') =>
+    String(value || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
 const stripHtmlTags = (value = '') => value.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
 
 const decodeDuckDuckGoUrl = (href = '') => {
@@ -671,6 +681,78 @@ const getUseCaseProfile = (useCase = 'other') =>
 const MAX_CLARIFICATION_QUESTIONS = 2;
 const JUST_GENERATE_PATTERN = /\bjust\s+generate\b/i;
 
+const extractQuestionCandidatesFromText = (value = '') => {
+    const lines = String(value || '')
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+    const candidates = [];
+    for (const line of lines) {
+        const compact = line
+            .replace(/^\[[a-z_]+\]\s*/i, '')
+            .replace(/^[-*•]\s+/, '')
+            .replace(/^\*\*Question\*\*:\s*/i, '')
+            .trim();
+        if (!compact) continue;
+        const parts = compact.split(/\s+-\s+/).map((item) => item.trim()).filter(Boolean);
+        for (const part of parts) {
+            const isQuestionLike =
+                part.includes('?') ||
+                /^(what|who|where|when|why|how|which|can|could|would|should)\b/i.test(part);
+            if (!isQuestionLike) continue;
+            if (part.length < 8 || part.length > 140) continue;
+            candidates.push(part.replace(/^[*-]\s*/, '').trim());
+        }
+    }
+    return dedupeList(candidates, 32);
+};
+
+const buildRecentQuestionKeySet = (...texts) => {
+    const keys = new Set();
+    for (const text of texts) {
+        const candidates = extractQuestionCandidatesFromText(text);
+        for (const candidate of candidates) {
+            const key = normalizeTextKey(candidate);
+            if (key) keys.add(key);
+        }
+    }
+    return keys;
+};
+
+const buildMissingFieldQuestion = (field = '') => {
+    const normalized = String(field || '').trim().toLowerCase();
+    if (!normalized) return '';
+    if (normalized.includes('audience')) return 'Who is the target audience?';
+    if (normalized.includes('cta') || normalized.includes('call_to_action')) return 'What call to action should this end with?';
+    if (normalized.includes('tone') || normalized.includes('style')) return 'What tone or style should this have?';
+    if (normalized.includes('offer')) return 'What offer should we highlight?';
+    if (normalized.includes('benefit')) return 'What core benefit should stand out?';
+    if (normalized.includes('platform')) return 'Which platform is this for?';
+    if (normalized.includes('deadline') || normalized.includes('date')) return 'Is there a deadline or launch date to mention?';
+    if (normalized.includes('location')) return 'Which location should be featured?';
+    const fieldLabel = normalized.replace(/_/g, ' ');
+    return `Can you specify ${fieldLabel}?`;
+};
+
+const selectNonRepeatedQuestions = ({
+    candidates = [],
+    recentQuestionKeys = new Set(),
+    max = MAX_CLARIFICATION_QUESTIONS,
+}) => {
+    const selected = [];
+    const workingSeen = new Set(Array.from(recentQuestionKeys || []));
+    for (const raw of candidates) {
+        const value = String(raw || '').trim();
+        if (!value) continue;
+        const key = normalizeTextKey(value);
+        if (!key || workingSeen.has(key)) continue;
+        workingSeen.add(key);
+        selected.push(value);
+        if (selected.length >= max) break;
+    }
+    return selected;
+};
+
 // Define the Flow
 export const generateVideoFlow = ai.defineFlow(
     {
@@ -704,7 +786,7 @@ export const generateVideoFlow = ai.defineFlow(
         }),
         outputSchema: z.object({
             // Polymorphic output: could be a plan (text) or a video (uri)
-            type: z.enum(['plan', 'preview', 'video']),
+            type: z.enum(['plan', 'answer', 'preview', 'video']),
             content: z.string().optional(), // Text for plan/question
             videoUri: z.string().optional(), // URI for video
             videoBytes: z.string().optional(), // Bytes for video
@@ -796,6 +878,100 @@ export const generateVideoFlow = ai.defineFlow(
                 `Last error: ${lastError instanceof Error ? lastError.message : String(lastError)}`
             );
         };
+
+        const determineResponseRoute = async ({ currentInput = '' }) => {
+            const inputText = String(currentInput || '').trim();
+            if (!inputText) {
+                return { route: 'generate', reason: 'empty_input' };
+            }
+            if (JUST_GENERATE_PATTERN.test(inputText)) {
+                return { route: 'generate', reason: 'explicit_generate' };
+            }
+
+            const forcedGenerationByMode = Boolean(forcedIntentHint && forcedIntentHint !== 'other');
+            const likelyVideoIntent =
+                forcedGenerationByMode ||
+                hasVideoCreationIntent(inputText) ||
+                (!userResponse && (isGenericVideoRequest(prompt) || hasVideoCreationIntent(prompt)));
+            if (!looksLikeQuestion(inputText) || likelyVideoIntent) {
+                return { route: 'generate', reason: likelyVideoIntent ? 'video_intent' : 'not_question' };
+            }
+
+            try {
+                const routeResponse = await safeGenerate({
+                    prompt: `Decide whether this user input should be answered directly or routed into video-generation planning.
+
+Return strict JSON only:
+{
+  "route": "answer|generate",
+  "confidence": 0.0,
+  "reason": "short reason"
+}
+
+Rules:
+- "answer": user asks an informational/how-to/explanation question.
+- "generate": user asks to create, revise, or render a video output now.
+- If uncertain, prefer "answer".
+
+Original prompt: "${prompt}"
+User response: "${userResponse || ''}"
+Current input: "${inputText}"
+Prior plan/context: "${previousPlan || ''}"`,
+                    preferredModel: 'intent',
+                });
+                const parsed = JSON.parse((routeResponse.text.match(/\{[\s\S]*\}/) || [null])[0] || '{}');
+                const route = String(parsed.route || '').trim().toLowerCase();
+                const confidence = Number(parsed.confidence || 0);
+                if (route === 'answer' && confidence >= 0.45) {
+                    return { route: 'answer', reason: String(parsed.reason || 'direct_answer_route') };
+                }
+                return { route: 'generate', reason: String(parsed.reason || 'generation_route') };
+            } catch {
+                return { route: 'answer', reason: 'route_fallback_to_answer' };
+            }
+        };
+
+        const generateDirectAnswer = async ({ questionText = '' }) => {
+            const response = await safeGenerate({
+                prompt: `You are a practical assistant inside a video creation app.
+
+Answer the user's question directly first.
+Keep it concise and actionable.
+If assumptions are needed, state them briefly.
+If the user can continue with generation, end with one short next step.
+
+Original prompt: "${prompt}"
+User reply: "${userResponse || ''}"
+Current question: "${questionText}"
+Prior plan/context: "${previousPlan || ''}"
+Conversation memory:
+${memoryContext || 'None'}
+Skill guidance:
+${skillContext || 'None'}`,
+                preferredModel: 'analysis',
+            });
+            return String(response.text || '').trim();
+        };
+
+        const routeInput = String(userResponse || prompt || '').trim();
+        const routeDecision = await determineResponseRoute({ currentInput: routeInput });
+        if (routeDecision.route === 'answer') {
+            const answerText = await generateDirectAnswer({ questionText: routeInput });
+            const answerChips = dedupeList(
+                (userResponse || previousPlan)
+                    ? ['Just generate', 'Add one detail', 'Ask another question']
+                    : ['Create a product ad', 'Create a meme short', 'Just generate'],
+                3
+            );
+            return {
+                type: 'answer',
+                content: answerText || 'I can help with that. Tell me what outcome you want and I will adapt the plan.',
+                metadata: {
+                    thinking_line: 'Answered directly with best assumptions.',
+                    chips: answerChips,
+                },
+            };
+        }
 
         // --- PHASE 1: PLANNING & CLARIFICATION (First Turn) ---
         // If we don't have a userResponse yet, we need to plan.
@@ -953,14 +1129,27 @@ Constraints:
                 6
             );
             const combinedMissingFields = dedupeList([...missingFields, ...planMissingFields], 8);
-            let questionItems = dedupeList(
-                Array.isArray(parsedPlan.question_items)
-                    ? parsedPlan.question_items
-                    : [],
-                MAX_CLARIFICATION_QUESTIONS
+            const recentQuestionKeys = buildRecentQuestionKeySet(memoryContext);
+            const missingFieldQuestions = combinedMissingFields
+                .map((field) => buildMissingFieldQuestion(field))
+                .filter(Boolean);
+            const questionCandidates = dedupeList(
+                (Array.isArray(parsedPlan.question_items) ? parsedPlan.question_items : [])
+                    .concat(missingFieldQuestions)
+                    .concat(profile.defaultQuestions || []),
+                10
             );
+            let questionItems = selectNonRepeatedQuestions({
+                candidates: questionCandidates,
+                recentQuestionKeys,
+                max: MAX_CLARIFICATION_QUESTIONS,
+            });
             if (questionItems.length === 0) {
-                questionItems = profile.defaultQuestions.slice(0, MAX_CLARIFICATION_QUESTIONS);
+                questionItems = selectNonRepeatedQuestions({
+                    candidates: dedupeList(missingFieldQuestions.concat(profile.defaultQuestions || []), 8),
+                    recentQuestionKeys: new Set(),
+                    max: MAX_CLARIFICATION_QUESTIONS,
+                });
             }
             const rawChips = Array.isArray(parsedPlan.chips) ? parsedPlan.chips : [];
             let chips = dedupeList(
@@ -970,12 +1159,30 @@ Constraints:
             const researchNote = String(parsedPlan.research_note || '').trim();
 
             if (isGenericVideoRequest(prompt)) {
-                conciseQuestion = 'Please pick these details so I can generate the right video:';
-                questionItems = [
-                    'What type of video do you want?',
-                    'Who is the target audience?',
-                ];
-                chips = ['Product ad', 'Meme short', 'News brief'];
+                conciseQuestion = 'Share one or two details, or I can generate now:';
+                const genericQuestionCandidates = dedupeList(
+                    missingFieldQuestions.concat([
+                        'What type of video do you want?',
+                        'Who is the target audience?',
+                        'What tone should the video have?',
+                        'What outcome should this drive?',
+                    ]),
+                    8
+                );
+                questionItems = selectNonRepeatedQuestions({
+                    candidates: genericQuestionCandidates,
+                    recentQuestionKeys,
+                    max: MAX_CLARIFICATION_QUESTIONS,
+                });
+                if (questionItems.length === 0) {
+                    questionItems = ['What type of video do you want?'];
+                }
+                chips = dedupeList(
+                    rawChips
+                        .map((c) => compactChipText(c))
+                        .concat(['Product ad', 'Meme short', 'News brief', 'Just generate']),
+                    3
+                );
             }
 
             const composedPlanText = [
@@ -1089,22 +1296,38 @@ Rules:
             Array.isArray(clarification.missing_fields) ? clarification.missing_fields : [],
             6
         );
-        const clarificationNeeded = Boolean(clarification.need_clarification)
-            || looksLikeQuestion(userResponse)
-            || executionMissingFields.length > 0;
         const hasPriorPlanContext = Boolean(String(previousPlan || '').trim());
         const shouldForceProceed =
             hasPriorPlanContext ||
             JUST_GENERATE_PATTERN.test(String(userResponse || ''));
+        const clarificationNeeded =
+            Boolean(clarification.need_clarification) ||
+            executionMissingFields.length > 0 ||
+            clarificationMissingFields.length > 0;
         if (clarificationNeeded && !shouldForceProceed) {
             const questionLead = String(clarification.question_lead || 'Please confirm these details before I generate:').trim();
             const items = dedupeList(
                 Array.isArray(clarification.question_items) ? clarification.question_items : [],
-                MAX_CLARIFICATION_QUESTIONS
+                6
             );
-            const fallbackItems = items.length > 0
-                ? items
-                : executionProfile.defaultQuestions.slice(0, MAX_CLARIFICATION_QUESTIONS);
+            const missingFieldQuestions = dedupeList(
+                clarificationMissingFields
+                    .concat(executionMissingFields)
+                    .map((field) => buildMissingFieldQuestion(field))
+                    .filter(Boolean),
+                8
+            );
+            const recentQuestionKeys = buildRecentQuestionKeySet(memoryContext, previousPlan);
+            const fallbackItems = selectNonRepeatedQuestions({
+                candidates: dedupeList(
+                    items
+                        .concat(missingFieldQuestions)
+                        .concat(executionProfile.defaultQuestions || []),
+                    12
+                ),
+                recentQuestionKeys,
+                max: MAX_CLARIFICATION_QUESTIONS,
+            });
             const chips = [
                 ...new Set(
                     (Array.isArray(clarification.chips) ? clarification.chips : [])
@@ -1115,24 +1338,27 @@ Rules:
                         .concat('Just generate')
                 ),
             ];
-            return {
-                type: 'plan',
-                content: [
-                    `**Plan**: I need a bit more context so this ${executionProfile.label.toLowerCase()} output is accurate and useful.`,
-                    `**Question**: ${questionLead}\n${fallbackItems.map((item) => `- ${item}`).join('\n')}`,
-                ].join('\n\n'),
-                metadata: {
-                    thinking_line: String(clarification.reason || 'Request needs more context.').slice(0, 120),
-                    plan: `I need a bit more context so this ${executionProfile.label.toLowerCase()} output is accurate and useful.`,
-                    question: questionLead,
-                    question_items: fallbackItems,
-                    chips,
-                    clarification_confidence: Number(clarification.confidence || 0),
-                    use_case: executionUseCase,
-                    intent_family: executionIntentFamily,
-                    missing_fields: dedupeList([...executionMissingFields, ...clarificationMissingFields], 8),
-                },
-            };
+            if (fallbackItems.length > 0) {
+                return {
+                    type: 'plan',
+                    content: [
+                        `**Plan**: I need a bit more context so this ${executionProfile.label.toLowerCase()} output is accurate and useful.`,
+                        `**Question**: ${questionLead}\n${fallbackItems.map((item) => `- ${item}`).join('\n')}`,
+                    ].join('\n\n'),
+                    metadata: {
+                        thinking_line: String(clarification.reason || 'Request needs more context.').slice(0, 120),
+                        plan: `I need a bit more context so this ${executionProfile.label.toLowerCase()} output is accurate and useful.`,
+                        question: questionLead,
+                        question_items: fallbackItems,
+                        chips,
+                        clarification_confidence: Number(clarification.confidence || 0),
+                        use_case: executionUseCase,
+                        intent_family: executionIntentFamily,
+                        missing_fields: dedupeList([...executionMissingFields, ...clarificationMissingFields], 8),
+                    },
+                };
+            }
+            console.log('[Agent] Clarification skipped to avoid repeated question loop; proceeding with assumptions.');
         }
 
         // Step 4: Prompt Engineering (Merge all context)

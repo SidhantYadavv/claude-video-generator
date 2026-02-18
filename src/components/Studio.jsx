@@ -368,6 +368,27 @@ function Studio() {
                     return;
                 }
 
+                if (preview?.type === 'answer') {
+                    setChats(prev => prev.map(chat => {
+                        if (chat.id !== currentChatId) return chat;
+                        const nextMessages = [...chat.messages];
+                        nextMessages.push({
+                            id: Date.now() + 1,
+                            type: 'agent_answer',
+                            text: preview.content || '',
+                            thinkingLine: preview.thinking || '',
+                            timestamp: toTimestamp(),
+                        });
+                        return { ...chat, messages: nextMessages };
+                    }));
+                    setQuickChips(
+                        Array.isArray(preview.chips) && preview.chips.length > 0
+                            ? preview.chips.slice(0, 3)
+                            : ['Just generate', 'Add one detail', 'Ask another question']
+                    );
+                    return;
+                }
+
                 const refinedPromptText = preview?.refinedPrompt || preview?.content?.replace('**Refined Prompt**', '').trim();
                 const refinedMsgId = Date.now() + 1;
                 loadingMsgId = Date.now() + 2;
@@ -457,6 +478,26 @@ function Studio() {
                             Array.isArray(result.chips) && result.chips.length > 0
                                 ? result.chips.slice(0, 3)
                                 : ['Option A', 'Option B', 'Just generate']
+                        );
+                        return;
+                    }
+                    if (result?.type === 'answer') {
+                        setChats(prev => prev.map(chat => {
+                            if (chat.id !== currentChatId) return chat;
+                            const filtered = chat.messages.filter((msg) => msg.id !== loadingMsgId);
+                            filtered.push({
+                                id: Date.now() + 3,
+                                type: 'agent_answer',
+                                text: result.content || '',
+                                thinkingLine: result.thinking || '',
+                                timestamp: toTimestamp(),
+                            });
+                            return { ...chat, messages: filtered };
+                        }));
+                        setQuickChips(
+                            Array.isArray(result.chips) && result.chips.length > 0
+                                ? result.chips.slice(0, 3)
+                                : ['Just generate', 'Add one detail', 'Ask another question']
                         );
                         return;
                     }
@@ -731,7 +772,36 @@ function Studio() {
             });
             const playableVideoUrl = await resolvePlayableVideoUrl(result.videoUrl);
 
-            if (result.type === 'plan') {
+            if (result.type === 'answer') {
+                setChats(prev => prev.map(chat => {
+                    if (chat.id !== currentChatId) return chat;
+                    const updatedMessages = chat.messages.map(msg =>
+                        msg.id === newMsgId
+                            ? {
+                                ...msg,
+                                isGenerating: false,
+                                generationTimeline: [
+                                    ...(msg.generationTimeline || []),
+                                    createGenerationState('Answered directly.', 'info'),
+                                ],
+                            }
+                            : msg
+                    );
+                    updatedMessages.push({
+                        id: Date.now(),
+                        type: 'agent_answer',
+                        text: result.content || '',
+                        thinkingLine: result.thinking || '',
+                        timestamp: toTimestamp(),
+                    });
+                    return { ...chat, messages: updatedMessages };
+                }));
+                setQuickChips(
+                    Array.isArray(result.chips) && result.chips.length > 0
+                        ? result.chips.slice(0, 3)
+                        : ['Create a product ad', 'Create a meme short', 'Just generate']
+                );
+            } else if (result.type === 'plan') {
                 // Agent wants clarification
                 setChats(prev => prev.map(chat => {
                     if (chat.id === currentChatId) {

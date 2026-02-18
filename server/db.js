@@ -982,7 +982,7 @@ export async function getAgentMemoryForConversations({
       FROM agent_memory_entries
       WHERE clerk_user_id = $1
         AND conversation_id = ANY($2::text[])
-        AND role IN ('user_prompt', 'agent_plan', 'user_reply', 'final_prompt')
+        AND role IN ('user_prompt', 'agent_plan', 'user_reply', 'agent_answer', 'final_prompt')
     )
     SELECT conversation_id, role, content, created_at
     FROM ranked

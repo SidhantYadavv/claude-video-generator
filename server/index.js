@@ -673,13 +673,14 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
     }
 
     const eventPriority = (event) => {
-      if (event.kind === 'video') return 5;
+      if (event.kind === 'video') return 6;
       const roleOrder = {
         user_prompt: 1,
         agent_plan: 2,
         user_reply: 3,
-        final_prompt: 4,
-        video_meta: 6,
+        agent_answer: 4,
+        final_prompt: 5,
+        video_meta: 7,
       };
       return roleOrder[event.role] || 10;
     };
@@ -690,7 +691,7 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
         a.conversationId === b.conversationId &&
         Math.abs(timeDiff) <= 5 * 60 * 1000
       ) {
-        const memoryRoleBeforeVideo = new Set(['user_reply', 'final_prompt']);
+        const memoryRoleBeforeVideo = new Set(['user_reply', 'agent_answer', 'final_prompt']);
         const involvesVideoAndOrderedMemory =
           (a.kind === 'video' && b.kind === 'memory' && memoryRoleBeforeVideo.has(b.role)) ||
           (b.kind === 'video' && a.kind === 'memory' && memoryRoleBeforeVideo.has(a.role));
@@ -750,6 +751,13 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
             id: `${event.conversationId}-reply-${chat.messages.length}`,
             type: 'user_reply',
             prompt: event.content,
+            timestamp: ts,
+          });
+        } else if (event.role === 'agent_answer') {
+          chat.messages.push({
+            id: `${event.conversationId}-answer-${chat.messages.length}`,
+            type: 'agent_answer',
+            text: event.content,
             timestamp: ts,
           });
         } else if (event.role === 'final_prompt') {
@@ -1512,8 +1520,8 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       await addAgentMemoryEntry({
         clerkUserId: userId || 'unknown',
         conversationId,
-        role: 'user_prompt',
-        content: prompt,
+        role: userResponse ? 'user_reply' : 'user_prompt',
+        content: userResponse || prompt,
       });
       await addAgentMemoryEntry({
         clerkUserId: userId || 'unknown',
@@ -1542,6 +1550,29 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
           confidence: typeof result?.metadata?.clarification_confidence === 'number' ? result.metadata.clarification_confidence : null,
         },
         requestId // meaningful only if we track this intermediate state
+      });
+      return;
+    }
+
+    if (result.type === 'answer') {
+      await addAgentMemoryEntry({
+        clerkUserId: userId || 'unknown',
+        conversationId,
+        role: userResponse ? 'user_reply' : 'user_prompt',
+        content: userResponse || prompt,
+      });
+      await addAgentMemoryEntry({
+        clerkUserId: userId || 'unknown',
+        conversationId,
+        role: 'agent_answer',
+        content: result.content || '',
+      });
+      res.json({
+        type: 'answer',
+        content: result.content || '',
+        thinking: result?.metadata?.thinking_line || 'Answered directly.',
+        chips: Array.isArray(result?.metadata?.chips) ? result.metadata.chips : [],
+        requestId,
       });
       return;
     }

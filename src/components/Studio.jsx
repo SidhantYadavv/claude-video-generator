@@ -2,11 +2,21 @@ import React, { useState, useEffect, useRef } from 'react';
 import Canvas from './Canvas';
 import BottomBar from './BottomBar';
 import SidebarLeft from './SidebarLeft';
-import { generateVideo, fetchHistory, bootstrapUser, fetchSkills, createShare, uploadReferenceImage, rateVideo, fetchSubscriptionStatus, stitchVideos } from '../services/api';
+import { generateVideo, fetchHistory, bootstrapUser, fetchSkills, createShare, uploadReferenceImage, generateFirstFrame, rateVideo, fetchSubscriptionStatus, stitchVideos } from '../services/api';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth, useClerk, UserButton } from '@clerk/clerk-react';
 import { estimateGenerationCredits } from '../utils/credits';
 import { getIntentModeLabel } from '../constants/intentModes';
+import {
+    canProceedWithFirstFrame,
+    isFirstFrameApprovalExpired,
+    normalizeFirstFrameTimeoutMs,
+    resolveFirstFrameDecisionIntent,
+    resolveFirstFrameVariantIntent,
+    resolveNextApprovalStatus,
+    shouldBlockRenderPendingApproval,
+    shouldRouteToFirstFrameGeneration,
+} from '../utils/firstFrameFlow';
 
 function Studio() {
     const defaultChat = { id: 'default', title: 'New Story', messages: [] };
@@ -54,9 +64,10 @@ function Studio() {
     const [historyNextOffset, setHistoryNextOffset] = useState(0);
     const [skills, setSkills] = useState([]);
     const [selectedSkillIds, setSelectedSkillIds] = useState([]);
-    const [customSkillPrompt, setCustomSkillPrompt] = useState('');
     const [shareStatus, setShareStatus] = useState('');
     const [referenceImage, setReferenceImage] = useState(null);
+    const [firstFrameApproval, setFirstFrameApproval] = useState(null);
+    const [firstFrameCandidates, setFirstFrameCandidates] = useState([]);
     const [isUploadingImage, setIsUploadingImage] = useState(false);
     const [quickChips, setQuickChips] = useState([]);
     const [promptTemplates, setPromptTemplates] = useState([]);
@@ -71,12 +82,15 @@ function Studio() {
     const [model, setModel] = useState('veo-3.1-fast-generate-001');
     const [ratio, setRatio] = useState('16:9');
     const [duration, setDuration] = useState('4s');
-    const [resolution, setResolution] = useState('720p');
+    const [resolution, setResolution] = useState('1080p');
     const [watermark, setWatermark] = useState(true);
-    const [targetLength, setTargetLength] = useState(8);
+    const [targetLength, setTargetLength] = useState(4);
     const [stitchTransition, setStitchTransition] = useState('cut');
-    const [voiceoverMap, setVoiceoverMap] = useState('');
     const [intentHint, setIntentHint] = useState('auto');
+    const [voiceStyle, setVoiceStyle] = useState('natural');
+    const firstFrameApprovalTimeoutMs = normalizeFirstFrameTimeoutMs(
+        import.meta.env.VITE_FIRST_FRAME_APPROVAL_TIMEOUT_MS
+    );
     const { getToken, isSignedIn, isLoaded } = useAuth();
     const { openSignIn } = useClerk();
 
@@ -98,7 +112,7 @@ function Studio() {
     // Derived State
     const currentChat = chats.find(c => c.id === currentChatId) || chats[0] || defaultChat;
     const estimatedCredits = estimateGenerationCredits({
-        durationSeconds: Number(targetLength || 8),
+        durationSeconds: Number(targetLength || 4),
         model,
         resolution,
         ratio,
@@ -170,6 +184,85 @@ function Studio() {
         });
     };
 
+    const createFirstFrameApprovalState = ({ originalPrompt = '', planContent = '' } = {}) => ({
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + firstFrameApprovalTimeoutMs).toISOString(),
+        originalPrompt: String(originalPrompt || '').trim(),
+        planContent: String(planContent || '').trim(),
+        selectedVariant: '',
+    });
+
+    const normalizeFirstFrameVariant = (forced = '') => {
+        const normalized = String(forced || '').trim().toUpperCase();
+        if (normalized === 'A' || normalized === 'B') return normalized;
+        return '';
+    };
+
+    const mapFirstFrameToCandidate = (firstFrame = {}, fallbackVariant = '') => {
+        const variant = normalizeFirstFrameVariant(firstFrame?.templateVariant || fallbackVariant) || 'A';
+        const previewImageUrl =
+            firstFrame?.previewCdnUrl ||
+            firstFrame?.compressedPreviewUrl ||
+            firstFrame?.dataUrl ||
+            firstFrame?.previewUrl ||
+            '';
+        return {
+            templateVariant: variant,
+            gcsUri: firstFrame?.gcsUri || '',
+            previewUrl: previewImageUrl || firstFrame?.previewUrl || '',
+            serverPreviewUrl: firstFrame?.previewUrl || '',
+            mimeType: firstFrame?.mimeType || 'image/png',
+            modelId: firstFrame?.modelId || '',
+            promptTemplateVersion: firstFrame?.promptTemplateVersion || 'v1',
+        };
+    };
+
+    const applyFirstFrameCandidate = (variant = '') => {
+        const normalized = normalizeFirstFrameVariant(variant);
+        if (!normalized) return null;
+        const selected = firstFrameCandidates.find((candidate) => candidate.templateVariant === normalized);
+        if (!selected?.gcsUri) return null;
+        setReferenceImage({
+            gcsUri: selected.gcsUri,
+            previewUrl: selected.previewUrl,
+            serverPreviewUrl: selected.serverPreviewUrl,
+            mimeType: selected.mimeType,
+            source: 'first_frame',
+            modelId: selected.modelId,
+            templateVariant: selected.templateVariant,
+        });
+        setFirstFrameApproval((prev) => (
+            prev ? { ...prev, selectedVariant: normalized } : prev
+        ));
+        return selected;
+    };
+
+    const appendAgentAnswerEvent = ({ eventType = '', text = '', thinkingLine = '' }) => {
+        const body = String(text || '').trim();
+        if (!body) return;
+        setChats((prev) => prev.map((chat) => {
+            if (chat.id !== currentChatId) return chat;
+            if (eventType && chat.messages.some((msg) => msg.type === 'agent_answer' && msg.eventType === eventType)) {
+                return chat;
+            }
+            return {
+                ...chat,
+                messages: [
+                    ...chat.messages,
+                    {
+                        id: `${Date.now()}-${Math.random()}`,
+                        type: 'agent_answer',
+                        eventType: eventType || undefined,
+                        text: body,
+                        thinkingLine: thinkingLine || '',
+                        timestamp: toTimestamp(),
+                    },
+                ],
+            };
+        }));
+    };
+
     const refreshSubscriptionUsage = async () => {
         try {
             const status = await fetchSubscriptionStatus({ getToken });
@@ -194,7 +287,7 @@ function Studio() {
     };
 
     const buildShotDurations = (seconds) => {
-        const total = Math.max(4, Math.min(30, Number(seconds || 8)));
+        const total = Math.max(4, Math.min(30, Number(seconds || 4)));
         const roundedTotal = total % 2 === 0 ? total : total - 1;
         const allowedDurations = [8, 6, 4];
         const memo = new Map();
@@ -218,30 +311,7 @@ function Studio() {
 
         const resolved = solve(roundedTotal);
         if (resolved && resolved.length > 0) return resolved;
-        return [8];
-    };
-
-    const parseVoiceoverSegments = (value = '') => {
-        return String(value || '')
-            .split('\n')
-            .map((line) => line.trim())
-            .filter(Boolean)
-            .map((line) => {
-                const match = line.match(/^(\d+)\s*-\s*(\d+)\s*[:|-]\s*(.+)$/);
-                if (!match) return null;
-                return {
-                    start: Number(match[1]),
-                    end: Number(match[2]),
-                    text: String(match[3] || '').trim(),
-                };
-            })
-            .filter(Boolean);
-    };
-
-    const resolveVoiceoverForShot = ({ shotStart, shotEnd, segments }) => {
-        if (!Array.isArray(segments) || segments.length === 0) return '';
-        const segment = segments.find((item) => shotStart < item.end && shotEnd > item.start);
-        return segment?.text || '';
+        return [4];
     };
 
     const createNewChat = () => {
@@ -250,11 +320,17 @@ function Studio() {
         setChats(prev => [newChat, ...prev]);
         setCurrentChatId(newId);
         setActivePlan(null);
+        setFirstFrameApproval(null);
+        setFirstFrameCandidates([]);
+        setReferenceImage(null);
     };
 
     const switchChat = (id) => {
         setCurrentChatId(id);
         setActivePlan(null); // Reset when switching chats? Maybe store plan in chat object?
+        setFirstFrameApproval(null);
+        setFirstFrameCandidates([]);
+        setReferenceImage(null);
         hydrateChatVideos(id);
     };
 
@@ -285,13 +361,213 @@ function Studio() {
         }
     };
 
-    const onGenerate = async (inputPrompt) => {
+    const generateFirstFrameCandidates = async ({
+        prompt: basePrompt = '',
+        userResponse = '',
+        previousPlan = '',
+        ratioValue = ratio,
+    } = {}) => {
+        const variants = ['A', 'B'];
+        const settled = await Promise.allSettled(
+            variants.map((templateVariant) => generateFirstFrame({
+                prompt: basePrompt,
+                userResponse,
+                previousPlan,
+                ratio: ratioValue,
+                templateVariant,
+                getToken,
+            }))
+        );
+        const candidates = settled
+            .map((item, index) => {
+                if (item.status !== 'fulfilled') return null;
+                return mapFirstFrameToCandidate(item.value, variants[index]);
+            })
+            .filter((item) => item && item.gcsUri)
+            .sort((a, b) => a.templateVariant.localeCompare(b.templateVariant));
+        if (candidates.length === 0) {
+            const firstError = settled.find((item) => item.status === 'rejected');
+            throw firstError?.reason || new Error('Failed to generate first-frame candidates.');
+        }
+        return candidates;
+    };
+
+    const onGenerate = async (inputPrompt, options = {}) => {
         if (!inputPrompt.trim()) return;
 
         if (!isSignedIn) {
             openSignIn();
             return;
         }
+
+        const nowMs = Date.now();
+        const variantOverride = normalizeFirstFrameVariant(
+            options.firstFrameVariantOverride || resolveFirstFrameVariantIntent(inputPrompt)
+        );
+        const overriddenCandidate = variantOverride
+            ? firstFrameCandidates.find((candidate) => candidate.templateVariant === variantOverride)
+            : null;
+        if (overriddenCandidate?.gcsUri) {
+            applyFirstFrameCandidate(variantOverride);
+        }
+        const effectiveReferenceImage = overriddenCandidate?.gcsUri
+            ? {
+                ...overriddenCandidate,
+                source: 'first_frame',
+            }
+            : referenceImage;
+        const isFirstFrameReference = effectiveReferenceImage?.source === 'first_frame';
+        const hasFirstFrameDraft = firstFrameCandidates.length > 0 || isFirstFrameReference;
+        const decisionIntent =
+            options.firstFrameDecisionOverride || resolveFirstFrameDecisionIntent(inputPrompt);
+        const approvalStatus = String(firstFrameApproval?.status || '').trim().toLowerCase();
+        const approvalExpiresAt = firstFrameApproval?.expiresAt;
+        const approvalExpired = isFirstFrameApprovalExpired(approvalExpiresAt, nowMs);
+
+        if (
+            hasFirstFrameDraft &&
+            approvalStatus === 'pending' &&
+            approvalExpired &&
+            !['regenerate', 'skip'].includes(decisionIntent)
+        ) {
+            setFirstFrameApproval((prev) => (
+                prev && prev.status === 'pending'
+                    ? { ...prev, status: 'expired', expiredAt: new Date().toISOString() }
+                    : prev
+            ));
+            appendAgentAnswerEvent({
+                eventType: 'first_frame_approval_timeout',
+                thinkingLine: 'First-frame confirmation timed out.',
+                text: 'First-frame approval timed out. I kept the frame draft, but I will not render with it. Generate a new first frame or skip first frame to continue.',
+            });
+            return;
+        }
+
+        if (
+            hasFirstFrameDraft &&
+            ['rejected', 'expired'].includes(approvalStatus) &&
+            !['regenerate', 'skip'].includes(decisionIntent) &&
+            !options.bypassFirstFrameGate
+        ) {
+            appendAgentAnswerEvent({
+                eventType: approvalStatus === 'expired' ? 'first_frame_approval_timeout' : 'first_frame_rejected',
+                thinkingLine: 'First-frame confirmation required before render.',
+                text: approvalStatus === 'expired'
+                    ? 'First-frame approval expired. Regenerate first frame or skip first frame to continue.'
+                    : 'First-frame drafts were rejected. Regenerate first frame or skip first frame to continue.',
+            });
+            return;
+        }
+
+        if (
+            hasFirstFrameDraft &&
+            shouldBlockRenderPendingApproval({
+                approvalStatus,
+                approvalExpiresAt,
+                decision: decisionIntent,
+                nowMs,
+            }) &&
+            !options.bypassFirstFrameGate
+        ) {
+            if (decisionIntent === 'reject') {
+                setFirstFrameApproval((prev) => (
+                    prev && prev.status === 'pending'
+                        ? { ...prev, status: 'rejected', rejectedAt: new Date().toISOString() }
+                        : prev
+                ));
+                appendAgentAnswerEvent({
+                    eventType: 'first_frame_rejected',
+                    thinkingLine: 'First frame rejected.',
+                    text: 'I marked this first frame as rejected. I will not render with it. Generate a new first frame or skip first frame to continue.',
+                });
+                return;
+            }
+            appendAgentAnswerEvent({
+                eventType: 'first_frame_requires_approval',
+                thinkingLine: 'Approval required before rendering.',
+                text: firstFrameCandidates.length > 1
+                    ? 'Please pick Frame A or Frame B before rendering the final video.'
+                    : 'Please approve or reject the first-frame draft before rendering the final video.',
+            });
+            return;
+        }
+
+        if (decisionIntent === 'skip' && hasFirstFrameDraft) {
+            setFirstFrameApproval((prev) => (prev ? { ...prev, status: 'skipped', skippedAt: new Date().toISOString() } : prev));
+            setReferenceImage(null);
+            setFirstFrameCandidates([]);
+        }
+        if (decisionIntent === 'approve' && hasFirstFrameDraft) {
+            const nextStatus = resolveNextApprovalStatus({
+                currentStatus: approvalStatus,
+                decision: 'approve',
+                approvalExpiresAt,
+                nowMs,
+            });
+            setFirstFrameApproval((prev) => (
+                prev
+                    ? {
+                        ...prev,
+                        status: nextStatus,
+                        approvedAt: new Date().toISOString(),
+                        selectedVariant: variantOverride || prev.selectedVariant || effectiveReferenceImage?.templateVariant || '',
+                    }
+                    : prev
+            ));
+        }
+
+        const selectedVariantForRender =
+            variantOverride ||
+            normalizeFirstFrameVariant(firstFrameApproval?.selectedVariant || '') ||
+            normalizeFirstFrameVariant(effectiveReferenceImage?.templateVariant || '') ||
+            (firstFrameCandidates.length === 1 ? firstFrameCandidates[0].templateVariant : '');
+        const selectedCandidate = selectedVariantForRender
+            ? firstFrameCandidates.find((candidate) => candidate.templateVariant === selectedVariantForRender)
+            : null;
+        const selectedFirstFrameReference = selectedCandidate?.gcsUri
+            ? {
+                gcsUri: selectedCandidate.gcsUri,
+                mimeType: selectedCandidate.mimeType,
+                source: 'first_frame',
+                templateVariant: selectedCandidate.templateVariant,
+            }
+            : (isFirstFrameReference ? effectiveReferenceImage : null);
+
+        if (
+            hasFirstFrameDraft &&
+            decisionIntent === 'approve' &&
+            !selectedFirstFrameReference?.gcsUri
+        ) {
+            appendAgentAnswerEvent({
+                eventType: 'first_frame_pick_required',
+                thinkingLine: 'Winner selection required.',
+                text: 'Please choose Frame A or Frame B first. I will use that winner as the video reference frame.',
+            });
+            return;
+        }
+
+        const shouldUseReferenceImage = selectedFirstFrameReference
+            ? canProceedWithFirstFrame({
+                approvalStatus:
+                    decisionIntent === 'approve'
+                        ? 'approved'
+                        : firstFrameApproval?.status || '',
+                approvalExpiresAt,
+                decision: decisionIntent === 'approve' || firstFrameApproval?.status === 'approved' ? 'approve' : 'reject',
+                nowMs,
+            })
+            : effectiveReferenceImage
+                ? effectiveReferenceImage.source !== 'first_frame'
+                ? true
+                : false
+                : false;
+        const referenceForRequest =
+            !shouldUseReferenceImage || decisionIntent === 'skip'
+                ? null
+                : {
+                    gcsUri: selectedFirstFrameReference?.gcsUri || effectiveReferenceImage?.gcsUri,
+                    mimeType: selectedFirstFrameReference?.mimeType || effectiveReferenceImage?.mimeType,
+                };
 
         // Scenario 1: User is REPLYING to a Plan
         if (activePlan) {
@@ -317,6 +593,75 @@ function Studio() {
             setQuickChips([]);
 
             try {
+                const shouldGenerateFirstFrame = !options.bypassFirstFrameGeneration && shouldRouteToFirstFrameGeneration({
+                    value: inputPrompt,
+                    hasReference: Boolean(referenceImage?.gcsUri || firstFrameCandidates.length > 0),
+                    approvalStatus: firstFrameApproval?.status,
+                    approvalExpiresAt: firstFrameApproval?.expiresAt,
+                    nowMs,
+                });
+                if (shouldGenerateFirstFrame) {
+                    const candidates = await generateFirstFrameCandidates({
+                        prompt: activePlan.originalPrompt,
+                        userResponse: inputPrompt,
+                        previousPlan: activePlan.content,
+                        ratioValue: ratio,
+                    });
+                    const approvalState = createFirstFrameApprovalState({
+                        originalPrompt: activePlan.originalPrompt,
+                        planContent: activePlan.content,
+                    });
+                    setFirstFrameCandidates(candidates);
+                    setReferenceImage(null);
+                    setFirstFrameApproval(approvalState);
+                    setChats((prev) => prev.map((chat) => {
+                        if (chat.id !== currentChatId) return chat;
+                        const baseId = Date.now() + Math.floor(Math.random() * 1000);
+                        const candidateMessages = candidates.map((candidate, idx) => ({
+                            id: baseId + idx + 1,
+                            type: 'video',
+                            prompt: `Nano Banana first-frame preview ${candidate.templateVariant}`,
+                            isGenerating: false,
+                            imageUrl: candidate.previewUrl || null,
+                            ratio,
+                            generationTimeline: [
+                                createGenerationState(
+                                    `Frame ${candidate.templateVariant} generated (model ${candidate.modelId || 'unknown'}).`,
+                                    'success'
+                                ),
+                            ],
+                            timestamp: toTimestamp(),
+                        }));
+                        return {
+                            ...chat,
+                            messages: [
+                                ...chat.messages,
+                                ...candidateMessages,
+                                {
+                                    id: baseId + candidates.length + 2,
+                                    type: 'agent_plan',
+                                    text: [
+                                        '**Plan**: I generated A/B first-frame previews using Nano Banana.',
+                                        '**Question**: Pick the winner (Frame A or Frame B) to use as the reference frame.',
+                                    ].join('\n\n'),
+                                    thinkingLine: 'A/B first-frame previews ready.',
+                                    firstFrameApproval: {
+                                        status: approvalState.status,
+                                        expiresAt: approvalState.expiresAt,
+                                    },
+                                    timestamp: toTimestamp(),
+                                },
+                            ],
+                        };
+                    }));
+                    setQuickChips(
+                        candidates.length > 1
+                            ? ['Use frame A', 'Use frame B', 'Regenerate first frame']
+                            : ['Use this first frame', 'Regenerate first frame', 'Skip first frame']
+                    );
+                    return;
+                }
+
                 const preview = await generateVideo({
                     prompt: activePlan.originalPrompt,
                     userResponse: inputPrompt,
@@ -330,10 +675,10 @@ function Studio() {
                     promptEnhancement: false,
                     watermark,
                     skillIds: selectedSkillIds,
-                    customSkillPrompt,
                     intentHint,
-                    referenceImageUri: referenceImage?.gcsUri,
-                    referenceImageMimeType: referenceImage?.mimeType,
+                    voiceStyle,
+                    referenceImageUri: referenceForRequest?.gcsUri || '',
+                    referenceImageMimeType: referenceForRequest?.mimeType || '',
                     getToken,
                 });
 
@@ -355,6 +700,7 @@ function Studio() {
                             useCase: preview.useCase || '',
                             intentFamily: preview.intentFamily || '',
                             missingFields: Array.isArray(preview.missingFields) ? preview.missingFields : [],
+                            grounding: preview?.grounding || null,
                             timestamp: toTimestamp(),
                         });
                         return { ...chat, messages: nextMessages };
@@ -426,9 +772,8 @@ function Studio() {
                     'Applying camera plan...',
                     'Rendering your final video...',
                 ]);
-                const totalRequestedSeconds = Math.max(4, Math.min(30, Number(targetLength || parseInt(duration, 10) || 8)));
+                const totalRequestedSeconds = Math.max(4, Math.min(30, Number(targetLength || parseInt(duration, 10) || 4)));
                 const shotDurations = totalRequestedSeconds > 8 ? buildShotDurations(totalRequestedSeconds) : [totalRequestedSeconds];
-                const voiceoverSegments = parseVoiceoverSegments(voiceoverMap);
                 const basePrompt = refinedPromptText || activePlan.originalPrompt;
 
                 if (shotDurations.length === 1) {
@@ -445,10 +790,10 @@ function Studio() {
                         promptEnhancement: false, // Already enhanced by agent flow
                         watermark,
                         skillIds: selectedSkillIds,
-                        customSkillPrompt,
                         intentHint,
-                        referenceImageUri: referenceImage?.gcsUri,
-                        referenceImageMimeType: referenceImage?.mimeType,
+                        voiceStyle,
+                        referenceImageUri: referenceForRequest?.gcsUri || '',
+                        referenceImageMimeType: referenceForRequest?.mimeType || '',
                         getToken,
                     });
                     if (result?.type === 'plan') {
@@ -469,6 +814,7 @@ function Studio() {
                                 useCase: result.useCase || '',
                                 intentFamily: result.intentFamily || '',
                                 missingFields: Array.isArray(result.missingFields) ? result.missingFields : [],
+                                grounding: result?.grounding || null,
                                 timestamp: toTimestamp(),
                             });
                             return { ...chat, messages: filtered };
@@ -537,13 +883,10 @@ function Studio() {
                     let shotStart = 0;
                     for (let i = 0; i < shotDurations.length; i += 1) {
                         const shotDuration = shotDurations[i];
-                        const shotEnd = shotStart + shotDuration;
-                        const beat = resolveVoiceoverForShot({ shotStart, shotEnd, segments: voiceoverSegments });
                         const shotPrompt = [
                             `Shot ${i + 1}/${shotDurations.length}.`,
                             basePrompt,
                             `Keep continuity with same characters, styling, and lighting.`,
-                            beat ? `Voiceover beat: ${beat}` : '',
                         ].filter(Boolean).join('\n');
                         shots.push({
                             index: i + 1,
@@ -554,13 +897,12 @@ function Studio() {
                             videoSourceUri: null,
                             error: null,
                         });
-                        shotStart = shotEnd;
+                        shotStart += shotDuration;
                     }
                     updateMessageById(currentChatId, loadingMsgId, (msg) => ({
                         ...msg,
                         targetLengthSeconds: totalRequestedSeconds,
                         stitchTransition,
-                        voiceoverMap,
                         shots,
                         batchProgress: { total: shots.length, completed: 0, failed: 0 },
                     }));
@@ -584,10 +926,10 @@ function Studio() {
                                 promptEnhancement: false,
                                 watermark,
                                 skillIds: selectedSkillIds,
-                                customSkillPrompt,
                                 intentHint,
-                                referenceImageUri: referenceImage?.gcsUri,
-                                referenceImageMimeType: referenceImage?.mimeType,
+                                voiceStyle,
+                                referenceImageUri: referenceForRequest?.gcsUri || '',
+                                referenceImageMimeType: referenceForRequest?.mimeType || '',
                                 getToken,
                             });
                             const playableUrl = await resolvePlayableVideoUrl(shotResult.videoUrl);
@@ -672,6 +1014,14 @@ function Studio() {
                 }
                 // Reset Plan
                 setActivePlan(null);
+                if (decisionIntent === 'skip') {
+                    setReferenceImage(null);
+                    setFirstFrameApproval(null);
+                    setFirstFrameCandidates([]);
+                } else if ((selectedFirstFrameReference?.source === 'first_frame' || referenceImage?.source === 'first_frame') && (decisionIntent === 'approve' || firstFrameApproval?.status === 'approved')) {
+                    setFirstFrameApproval(null);
+                    setFirstFrameCandidates([]);
+                }
                 upsertPromptTemplate({
                     name: `Successful ${toTimestamp()}`,
                     promptText: refinedPromptText || activePlan.originalPrompt,
@@ -681,32 +1031,51 @@ function Studio() {
                 console.error("Failed to generate video (Phase 2):", error);
                 maybeShowBillingModal(error);
                 const errorMessage = error?.message || "Failed to generate video. Please try again.";
-                setChats(prev => prev.map(chat => {
-                    if (chat.id === currentChatId) {
+                if (!loadingMsgId) {
+                    setChats(prev => prev.map(chat => {
+                        if (chat.id !== currentChatId) return chat;
                         return {
                             ...chat,
-                            messages: chat.messages.map(msg =>
-                                msg.id === loadingMsgId
-                                    ? {
-                                        ...msg,
-                                        isGenerating: false,
-                                        error: errorMessage,
-                                        errorDetails: {
-                                            category: inferErrorCategory(error),
-                                            statusCode: error?.statusCode || null,
-                                            retryable: Boolean(error?.retryable),
-                                        },
-                                        generationTimeline: [
-                                            ...(msg.generationTimeline || []),
-                                            createGenerationState('Generation failed.', 'error'),
-                                        ],
-                                    }
-                                    : msg
-                            )
+                            messages: [
+                                ...chat.messages,
+                                {
+                                    id: Date.now(),
+                                    type: 'agent_answer',
+                                    text: errorMessage,
+                                    thinkingLine: 'Generation failed.',
+                                    timestamp: toTimestamp(),
+                                },
+                            ],
                         };
-                    }
-                    return chat;
-                }));
+                    }));
+                } else {
+                    setChats(prev => prev.map(chat => {
+                        if (chat.id === currentChatId) {
+                            return {
+                                ...chat,
+                                messages: chat.messages.map(msg =>
+                                    msg.id === loadingMsgId
+                                        ? {
+                                            ...msg,
+                                            isGenerating: false,
+                                            error: errorMessage,
+                                            errorDetails: {
+                                                category: inferErrorCategory(error),
+                                                statusCode: error?.statusCode || null,
+                                                retryable: Boolean(error?.retryable),
+                                            },
+                                            generationTimeline: [
+                                                ...(msg.generationTimeline || []),
+                                                createGenerationState('Generation failed.', 'error'),
+                                            ],
+                                        }
+                                        : msg
+                                )
+                            };
+                        }
+                        return chat;
+                    }));
+                }
             } finally {
                 if (stopThinkingTicker) stopThinkingTicker();
                 setIsGenerating(false);
@@ -716,6 +1085,110 @@ function Studio() {
         }
 
         // Scenario 2: New Request (First Turn)
+        if (!options.bypassFirstFrameGeneration && shouldRouteToFirstFrameGeneration({
+            value: inputPrompt,
+            hasReference: Boolean(referenceImage?.gcsUri || firstFrameCandidates.length > 0),
+            approvalStatus: firstFrameApproval?.status,
+            approvalExpiresAt: firstFrameApproval?.expiresAt,
+            nowMs,
+        })) {
+            setIsGenerating(true);
+            setPrompt('');
+            setQuickChips([]);
+            try {
+                const candidates = await generateFirstFrameCandidates({
+                    prompt: inputPrompt,
+                    userResponse: '',
+                    previousPlan: '',
+                    ratioValue: ratio,
+                });
+                const approvalState = createFirstFrameApprovalState({
+                    originalPrompt: inputPrompt,
+                    planContent: 'A/B first-frame previews generated. Waiting for winner selection before render.',
+                });
+                setFirstFrameCandidates(candidates);
+                setReferenceImage(null);
+                setFirstFrameApproval(approvalState);
+                const baseMessageId = Date.now();
+                setChats((prev) => prev.map((chat) => {
+                    if (chat.id !== currentChatId) return chat;
+                    const nextMessages = [...chat.messages];
+                    nextMessages.push({
+                        id: baseMessageId,
+                        type: 'user_reply',
+                        prompt: inputPrompt,
+                        timestamp: toTimestamp(),
+                    });
+                    candidates.forEach((candidate, idx) => {
+                        nextMessages.push({
+                            id: baseMessageId + idx + 1,
+                            type: 'video',
+                            prompt: `Nano Banana first-frame preview ${candidate.templateVariant}`,
+                            isGenerating: false,
+                            imageUrl: candidate.previewUrl || null,
+                            ratio,
+                            generationTimeline: [
+                                createGenerationState(
+                                    `Frame ${candidate.templateVariant} generated (model ${candidate.modelId || 'unknown'}).`,
+                                    'success'
+                                ),
+                            ],
+                            timestamp: toTimestamp(),
+                        });
+                    });
+                    nextMessages.push({
+                        id: baseMessageId + candidates.length + 2,
+                        type: 'agent_plan',
+                        text: [
+                            '**Plan**: I generated A/B first-frame previews using Nano Banana.',
+                            '**Question**: Pick Frame A or Frame B as the winner before final render.',
+                        ].join('\n\n'),
+                        thinkingLine: 'A/B first-frame previews ready.',
+                        firstFrameApproval: {
+                            status: approvalState.status,
+                            expiresAt: approvalState.expiresAt,
+                        },
+                        timestamp: toTimestamp(),
+                    });
+                    return { ...chat, messages: nextMessages };
+                }));
+                setActivePlan({
+                    originalPrompt: inputPrompt,
+                    content: 'A/B first-frame previews generated. Confirm winner variant to use as reference frame for final video generation.',
+                });
+                setQuickChips(
+                    candidates.length > 1
+                        ? ['Use frame A', 'Use frame B', 'Regenerate first frame']
+                        : ['Use this first frame', 'Regenerate first frame', 'Skip first frame']
+                );
+            } catch (error) {
+                const message = error?.message || 'Failed to generate first frame.';
+                const baseMessageId = Date.now();
+                setChats((prev) => prev.map((chat) => {
+                    if (chat.id !== currentChatId) return chat;
+                    const nextMessages = [...chat.messages];
+                    nextMessages.push({
+                        id: baseMessageId,
+                        type: 'user_reply',
+                        prompt: inputPrompt,
+                        timestamp: toTimestamp(),
+                    });
+                    nextMessages.push({
+                        id: baseMessageId + 1,
+                        type: 'agent_answer',
+                        text: message,
+                        thinkingLine: 'First-frame generation failed.',
+                        timestamp: toTimestamp(),
+                    });
+                    return { ...chat, messages: nextMessages };
+                }));
+            } finally {
+                setIsGenerating(false);
+                refreshSubscriptionUsage();
+            }
+            return;
+        }
+
         const newMsgId = Date.now();
         const newMessage = {
             id: newMsgId,
@@ -727,7 +1200,7 @@ function Studio() {
             imageUrl: null,
             generatedText: null,
             ratio,
-            targetLengthSeconds: Math.max(4, Math.min(30, Number(targetLength || 8))),
+            targetLengthSeconds: Math.max(4, Math.min(30, Number(targetLength || 4))),
             variantGroupKey: normalizeVariantGroupKey(inputPrompt),
             generationTimeline: [createGenerationState('Understanding your request...', 'running')],
             timestamp: toTimestamp()
@@ -759,15 +1232,15 @@ function Studio() {
                 conversationId: currentChatId,
                 model,
                 ratio,
-                durationSeconds: Math.min(8, Math.max(4, Number(targetLength || parseInt(duration, 10) || 8))),
+                durationSeconds: Math.min(8, Math.max(4, Number(targetLength || parseInt(duration, 10) || 4))),
                 resolution,
                 promptEnhancement: false,
                 watermark,
                 skillIds: selectedSkillIds,
-                customSkillPrompt,
                 intentHint,
-                referenceImageUri: referenceImage?.gcsUri,
-                referenceImageMimeType: referenceImage?.mimeType,
+                voiceStyle,
+                referenceImageUri: referenceForRequest?.gcsUri || '',
+                referenceImageMimeType: referenceForRequest?.mimeType || '',
                 getToken,
             });
             const playableVideoUrl = await resolvePlayableVideoUrl(result.videoUrl);
@@ -833,6 +1306,7 @@ function Studio() {
                             useCase: result.useCase || '',
                             intentFamily: result.intentFamily || '',
                             missingFields: Array.isArray(result.missingFields) ? result.missingFields : [],
+                            grounding: result?.grounding || null,
                             timestamp: toTimestamp()
                         });
                         return { ...chat, messages: updatedMessages };
@@ -923,7 +1397,78 @@ function Studio() {
             onGenerate('Just generate using your best judgment based on our discussion.');
             return;
         }
+        if (chipValue === 'Use this first frame') {
+            onGenerate('Approve this frame and render the final video now.', {
+                firstFrameDecisionOverride: 'approve',
+                bypassFirstFrameGeneration: true,
+            });
+            return;
+        }
+        if (chipValue === 'Use frame A') {
+            onGenerate('Use frame A and render now.', {
+                firstFrameDecisionOverride: 'approve',
+                firstFrameVariantOverride: 'A',
+                bypassFirstFrameGeneration: true,
+            });
+            return;
+        }
+        if (chipValue === 'Use frame B') {
+            onGenerate('Use frame B and render now.', {
+                firstFrameDecisionOverride: 'approve',
+                firstFrameVariantOverride: 'B',
+                bypassFirstFrameGeneration: true,
+            });
+            return;
+        }
+        if (chipValue === 'Regenerate first frame') {
+            onGenerate('Regenerate first frame with Nano Banana so I can compare.');
+            return;
+        }
+        if (chipValue === 'Skip first frame') {
+            onGenerate('Skip first frame and generate the final video now.');
+            return;
+        }
         onGenerate(chipValue);
+    };
+
+    const handleFirstFrameAction = (action) => {
+        if (isGenerating) return;
+        if (action === 'use_a' || action === 'use_b') {
+            const variant = action === 'use_a' ? 'A' : 'B';
+            onGenerate(`Use frame ${variant} and render the final video now.`, {
+                firstFrameDecisionOverride: 'approve',
+                firstFrameVariantOverride: variant,
+                bypassFirstFrameGeneration: true,
+            });
+            return;
+        }
+        if (action === 'approve') {
+            onGenerate('Approve this frame and render the final video now.', {
+                firstFrameDecisionOverride: 'approve',
+                bypassFirstFrameGeneration: true,
+            });
+            return;
+        }
+        if (action === 'reject') {
+            setFirstFrameApproval((prev) => (
+                prev
+                    ? { ...prev, status: 'rejected', rejectedAt: new Date().toISOString() }
+                    : prev
+            ));
+            setReferenceImage(null);
+            appendAgentAnswerEvent({
+                eventType: 'first_frame_rejected',
+                thinkingLine: 'First frame rejected.',
+                text: 'I kept both frame drafts but render is blocked. Regenerate first frame or skip first frame to continue.',
+            });
+            return;
+        }
+        if (action === 'skip') {
+            onGenerate('Skip first frame and generate the final video now.', {
+                firstFrameDecisionOverride: 'skip',
+                bypassFirstFrameGeneration: true,
+            });
+        }
     };
 
     const startThinkingTicker = (chatId, messageId, stages) => {
@@ -964,7 +1509,10 @@ function Studio() {
                 previewUrl: dataUrl,
                 serverPreviewUrl: uploaded.previewUrl,
                 mimeType: uploaded.mimeType || file.type || 'image/jpeg',
+                source: 'uploaded',
             });
+            setFirstFrameApproval(null);
+            setFirstFrameCandidates([]);
         } catch (error) {
             console.error('Reference image upload failed:', error);
             setShareStatus('Image upload failed.');
@@ -976,6 +1524,8 @@ function Studio() {
 
     const handleClearReferenceImage = () => {
         setReferenceImage(null);
+        setFirstFrameApproval(null);
+        setFirstFrameCandidates([]);
     };
 
     const handleRateVideo = async ({ requestId, rating }) => {
@@ -1126,10 +1676,10 @@ function Studio() {
                 promptEnhancement: false,
                 watermark,
                 skillIds: selectedSkillIds,
-                customSkillPrompt,
                 intentHint,
-                referenceImageUri: referenceImage?.gcsUri,
-                referenceImageMimeType: referenceImage?.mimeType,
+                voiceStyle,
+                referenceImageUri: referenceImage?.gcsUri || '',
+                referenceImageMimeType: referenceImage?.mimeType || '',
                 getToken,
             });
             const playableVideoUrl = await resolvePlayableVideoUrl(result.videoUrl);
@@ -1198,15 +1748,15 @@ function Studio() {
                 conversationId: currentChatId,
                 model,
                 ratio,
-                durationSeconds: Number(targetShot.durationSeconds || 8),
+                durationSeconds: Number(targetShot.durationSeconds || 4),
                 resolution,
                 promptEnhancement: false,
                 watermark,
                 skillIds: selectedSkillIds,
-                customSkillPrompt,
                 intentHint,
-                referenceImageUri: referenceImage?.gcsUri,
-                referenceImageMimeType: referenceImage?.mimeType,
+                voiceStyle,
+                referenceImageUri: referenceImage?.gcsUri || '',
+                referenceImageMimeType: referenceImage?.mimeType || '',
                 getToken,
             });
             const playableUrl = await resolvePlayableVideoUrl(shotResult.videoUrl);
@@ -1491,6 +2041,24 @@ function Studio() {
     }, [subscriptionStatus]);
 
     useEffect(() => {
+        if (!firstFrameApproval || firstFrameApproval.status !== 'pending') return undefined;
+        const intervalId = setInterval(() => {
+            if (!isFirstFrameApprovalExpired(firstFrameApproval.expiresAt, Date.now())) return;
+            setFirstFrameApproval((prev) => (
+                prev && prev.status === 'pending'
+                    ? { ...prev, status: 'expired', expiredAt: new Date().toISOString() }
+                    : prev
+            ));
+            appendAgentAnswerEvent({
+                eventType: 'first_frame_approval_timeout',
+                thinkingLine: 'First-frame confirmation timed out.',
+                text: 'First-frame approval timed out. I kept the frame draft, but I will not render with it. Generate a new first frame or skip first frame to continue.',
+            });
+        }, 5000);
+        return () => clearInterval(intervalId);
+    }, [firstFrameApproval?.status, firstFrameApproval?.expiresAt, currentChatId]);
+
+    useEffect(() => {
         return () => {
             for (const url of historyVideoBlobUrlsRef.current) {
                 URL.revokeObjectURL(url);
@@ -1607,15 +2175,138 @@ function Studio() {
                         </div>
                     </div>
                 )}
+                {(firstFrameCandidates.length > 0 || referenceImage?.source === 'first_frame') &&
+                    firstFrameApproval &&
+                    ['pending', 'rejected', 'expired'].includes(String(firstFrameApproval.status || '').toLowerCase()) && (
+                        <div className="absolute bottom-44 md:bottom-48 left-1/2 -translate-x-1/2 z-[72] w-full max-w-3xl px-6 pointer-events-none">
+                            <div className="pointer-events-auto rounded-2xl border border-indigo-300/35 bg-[#0b1326]/92 backdrop-blur-xl p-4 shadow-xl">
+                                <p className="text-[11px] uppercase tracking-[0.16em] text-indigo-200/80 mb-1.5">
+                                    First Frame Approval
+                                </p>
+                                <p className="text-sm text-indigo-50">
+                                    {firstFrameApproval.status === 'pending'
+                                        ? (firstFrameCandidates.length > 1
+                                            ? 'Pick the winning first frame (A/B) before final render.'
+                                            : 'Review the first-frame draft before final render.')
+                                        : firstFrameApproval.status === 'expired'
+                                            ? 'Approval window expired. The draft is kept, but render is blocked.'
+                                            : 'Draft rejected. Render is blocked until you regenerate or skip.'}
+                                </p>
+                                {firstFrameCandidates.length > 0 && (
+                                    <div className="mt-3 grid grid-cols-2 gap-2">
+                                        {firstFrameCandidates.map((candidate) => {
+                                            const isSelected =
+                                                normalizeFirstFrameVariant(firstFrameApproval?.selectedVariant || '') === candidate.templateVariant;
+                                            return (
+                                                <button
+                                                    key={`frame-candidate-${candidate.templateVariant}`}
+                                                    type="button"
+                                                    onClick={() => applyFirstFrameCandidate(candidate.templateVariant)}
+                                                    className={`rounded-xl border p-2 text-left transition-colors ${
+                                                        isSelected
+                                                            ? 'border-emerald-300/60 bg-emerald-900/25'
+                                                            : 'border-indigo-300/35 bg-indigo-950/20 hover:bg-indigo-900/35'
+                                                    }`}
+                                                >
+                                                    <p className="text-[11px] uppercase tracking-wide text-indigo-100 mb-1">
+                                                        Frame {candidate.templateVariant}
+                                                    </p>
+                                                    {candidate.previewUrl ? (
+                                                        <img
+                                                            src={candidate.previewUrl}
+                                                            alt={`First frame ${candidate.templateVariant}`}
+                                                            className="h-20 w-full object-cover rounded-md border border-white/15"
+                                                        />
+                                                    ) : (
+                                                        <div className="h-20 w-full rounded-md border border-white/15 bg-black/30" />
+                                                    )}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                                <div className="mt-3 flex flex-wrap gap-2">
+                                    {firstFrameCandidates.length > 1 ? (
+                                        <>
+                                            <button
+                                                onClick={() => handleFirstFrameAction('use_a')}
+                                                disabled={isGenerating || ['expired', 'rejected'].includes(firstFrameApproval.status)}
+                                                className={`px-4 py-2 rounded-full text-sm border transition-colors ${
+                                                    isGenerating || ['expired', 'rejected'].includes(firstFrameApproval.status)
+                                                        ? 'bg-gray-800/70 border-gray-700 text-gray-500 cursor-not-allowed'
+                                                        : 'bg-emerald-900/55 border-emerald-300/45 text-emerald-100 hover:bg-emerald-800/70'
+                                                }`}
+                                            >
+                                                Use Frame A
+                                            </button>
+                                            <button
+                                                onClick={() => handleFirstFrameAction('use_b')}
+                                                disabled={isGenerating || ['expired', 'rejected'].includes(firstFrameApproval.status)}
+                                                className={`px-4 py-2 rounded-full text-sm border transition-colors ${
+                                                    isGenerating || ['expired', 'rejected'].includes(firstFrameApproval.status)
+                                                        ? 'bg-gray-800/70 border-gray-700 text-gray-500 cursor-not-allowed'
+                                                        : 'bg-emerald-900/55 border-emerald-300/45 text-emerald-100 hover:bg-emerald-800/70'
+                                                }`}
+                                            >
+                                                Use Frame B
+                                            </button>
+                                        </>
+                                    ) : (
+                                        <button
+                                            onClick={() => handleFirstFrameAction('approve')}
+                                            disabled={isGenerating || ['expired', 'rejected'].includes(firstFrameApproval.status)}
+                                            className={`px-4 py-2 rounded-full text-sm border transition-colors ${isGenerating || ['expired', 'rejected'].includes(firstFrameApproval.status)
+                                                ? 'bg-gray-800/70 border-gray-700 text-gray-500 cursor-not-allowed'
+                                                : 'bg-emerald-900/55 border-emerald-300/45 text-emerald-100 hover:bg-emerald-800/70'
+                                                }`}
+                                        >
+                                            Approve
+                                        </button>
+                                    )}
+                                    <button
+                                        onClick={() => handleFirstFrameAction('reject')}
+                                        disabled={isGenerating}
+                                        className={`px-4 py-2 rounded-full text-sm border transition-colors ${isGenerating
+                                            ? 'bg-gray-800/70 border-gray-700 text-gray-500 cursor-not-allowed'
+                                            : 'bg-amber-900/50 border-amber-300/45 text-amber-100 hover:bg-amber-800/70'
+                                            }`}
+                                    >
+                                        Reject
+                                    </button>
+                                    <button
+                                        onClick={() => onGenerate('Regenerate first frame with Nano Banana so I can compare.')}
+                                        disabled={isGenerating}
+                                        className={`px-4 py-2 rounded-full text-sm border transition-colors ${
+                                            isGenerating
+                                                ? 'bg-gray-800/70 border-gray-700 text-gray-500 cursor-not-allowed'
+                                                : 'bg-sky-900/55 border-sky-300/45 text-sky-100 hover:bg-sky-800/70'
+                                        }`}
+                                    >
+                                        Regenerate A/B
+                                    </button>
+                                    <button
+                                        onClick={() => handleFirstFrameAction('skip')}
+                                        disabled={isGenerating}
+                                        className={`px-4 py-2 rounded-full text-sm border transition-colors ${isGenerating
+                                            ? 'bg-gray-800/70 border-gray-700 text-gray-500 cursor-not-allowed'
+                                            : 'bg-indigo-900/65 border-indigo-300/45 text-indigo-100 hover:bg-indigo-800/80'
+                                            }`}
+                                    >
+                                        Skip Frame
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
                 <BottomBar
                     prompt={prompt} setPrompt={setPrompt}
                     intentHint={intentHint} setIntentHint={setIntentHint}
+                    voiceStyle={voiceStyle} setVoiceStyle={setVoiceStyle}
                     model={model} setModel={setModel}
                     ratio={ratio} setRatio={setRatio}
                     duration={duration} setDuration={setDuration}
                     targetLength={targetLength} setTargetLength={setTargetLength}
                     stitchTransition={stitchTransition} setStitchTransition={setStitchTransition}
-                    voiceoverMap={voiceoverMap} setVoiceoverMap={setVoiceoverMap}
                     resolution={resolution} setResolution={setResolution}
                     watermark={watermark} setWatermark={setWatermark}
                     isGenerating={isGenerating}
@@ -1623,8 +2314,6 @@ function Studio() {
                     skills={skills}
                     selectedSkillIds={selectedSkillIds}
                     setSelectedSkillIds={setSelectedSkillIds}
-                    customSkillPrompt={customSkillPrompt}
-                    setCustomSkillPrompt={setCustomSkillPrompt}
                     onImageUpload={handleImageUpload}
                     onClearReferenceImage={handleClearReferenceImage}
                     uploadedImagePreviewUrl={referenceImage?.previewUrl}

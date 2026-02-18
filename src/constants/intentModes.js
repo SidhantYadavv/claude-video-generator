@@ -1,5 +1,6 @@
 export const INTENT_MODE_OPTIONS = [
   { value: 'auto', label: 'Auto Detect', shortLabel: 'Auto' },
+  { value: 'no_research_fast', label: 'No Research (Fast)', shortLabel: 'Fast' },
   { value: 'product_marketing', label: 'Product Marketing', shortLabel: 'Marketing' },
   { value: 'performance_ads', label: 'Performance Ads', shortLabel: 'Ads' },
   { value: 'promotional_offer', label: 'Promotional Offer', shortLabel: 'Promo' },

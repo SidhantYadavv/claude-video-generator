@@ -59,6 +59,298 @@ const looksLikeQuestion = (value = '') => {
 
 const VIDEO_CREATION_PATTERN = /\b(video|ad|clip|scene|shot|render|generate|create|make|produce|edit|refine|regenerate|stitch|veo|storyboard)\b/i;
 const hasVideoCreationIntent = (value = '') => VIDEO_CREATION_PATTERN.test(String(value || ''));
+const NANO_BANANA_PATTERN = /\bnano\s*banana\b/i;
+const FIRST_FRAME_PATTERN = /\b(first[-\s]?frame|reference frame|reference image|generated image|seed image)\b/i;
+const SIMPLE_AFFIRMATIVE_PATTERN = /\b(yes|yep|yeah|sure|ok|okay|confirm|confirmed|proceed|go ahead|do it|use it|use this)\b/i;
+const SIMPLE_NEGATIVE_PATTERN = /\b(no|nope|nah|skip|without|do not use|don't use|dont use)\b/i;
+const BUSINESS_TEMPLATE_TRIGGER_PATTERN = /\b(insurance|mortgage|broker|coverage|financial services?|life insurance)\b/i;
+const SPEECH_REQUEST_PATTERN = /\b(voiceover|dialogue|talking|speaking|narration|narrator|spoken|say|says|line|script)\b/i;
+const SPEECH_NEGATIVE_PATTERN = /\b(no voiceover|no narration|without narration|no dialogue|no talking|no speaking|silent|mute|no voice)\b/i;
+const RESEARCH_REQUEST_PATTERN = /\b(research|grounded|sources?|fact[-\s]?check|verify|look\s*up|lookup|use website|use social|web search)\b/i;
+const NO_RESEARCH_FAST_MODE = 'no_research_fast';
+const DOMAIN_PATTERN_SPLIT = /\s*,\s*/;
+const BUSINESS_BANNED_PHRASES = [
+    'like',
+    'literally',
+    'honestly',
+    'basically',
+    'i mean',
+    'you know',
+    'pretty much',
+    'game changer',
+    'trust me',
+    "i'm telling you",
+    'you need to hear this',
+    'listen up',
+    'hey guys',
+    "what's up everyone",
+    'gonna',
+    'wanna',
+    'kinda',
+];
+const VOICE_STYLE_PRESETS = {
+    natural: {
+        label: 'Natural',
+        guidance: 'Sound like a real person speaking to one friend. Keep relaxed phrasing and realistic pauses.',
+    },
+    calm: {
+        label: 'Calm',
+        guidance: 'Use a steady, reassuring delivery with simple phrasing and low-pressure tone.',
+    },
+    energetic: {
+        label: 'Energetic',
+        guidance: 'Keep slightly upbeat momentum, but still conversational and human.',
+    },
+    authoritative: {
+        label: 'Authoritative',
+        guidance: 'Be clear, confident, and direct without sounding like an announcer.',
+    },
+};
+const DEFAULT_LOW_TRUST_DOMAINS = [
+    'facebook.com',
+    'instagram.com',
+    'tiktok.com',
+    'x.com',
+    'twitter.com',
+    'reddit.com',
+    'pinterest.com',
+    'quora.com',
+    'medium.com',
+    'tumblr.com',
+    'blogspot.com',
+];
+const HIGH_TRUST_DOMAINS = new Set([
+    'reuters.com',
+    'apnews.com',
+    'bbc.com',
+    'wsj.com',
+    'nytimes.com',
+    'wikipedia.org',
+    'who.int',
+    'canada.ca',
+]);
+const ANNOUNCER_TONE_PATTERN = /\b(introducing|presenting|discover|unleash|revolutionary|ultimate|don't miss|act now|limited[-\s]?time|buy now|order now|this changes everything)\b/i;
+const ROBOTIC_TONE_PATTERN = /\b(in this video|today we are going to|furthermore|moreover|therefore|as you can see|seamlessly|state[-\s]?of[-\s]?the[-\s]?art)\b/i;
+
+const parseDomainPatterns = (value = '') =>
+    String(value || '')
+        .split(DOMAIN_PATTERN_SPLIT)
+        .map((item) => item.trim().toLowerCase().replace(/^www\./, ''))
+        .filter(Boolean);
+
+const LOW_TRUST_DOMAINS = new Set([
+    ...DEFAULT_LOW_TRUST_DOMAINS,
+    ...parseDomainPatterns(process.env.GROUNDED_LOW_TRUST_DOMAINS || ''),
+]);
+
+const normalizeVoiceStyle = (value = '') => {
+    const normalized = String(value || '').trim().toLowerCase();
+    if (normalized === 'calm') return 'calm';
+    if (normalized === 'energetic') return 'energetic';
+    if (normalized === 'authoritative') return 'authoritative';
+    return 'natural';
+};
+
+const getVoiceStylePreset = (value = 'natural') => VOICE_STYLE_PRESETS[normalizeVoiceStyle(value)] || VOICE_STYLE_PRESETS.natural;
+
+const extractDomainFromUrl = (value = '') => {
+    try {
+        const parsed = new URL(String(value || ''));
+        return parsed.hostname.toLowerCase().replace(/^www\./, '');
+    } catch {
+        return '';
+    }
+};
+
+const matchesDomainPattern = (domain = '', pattern = '') => {
+    if (!domain || !pattern) return false;
+    return domain === pattern || domain.endsWith(`.${pattern}`);
+};
+
+const classifySourceTrust = (domain = '') => {
+    if (!domain) return 'unknown';
+    if (domain.endsWith('.gov') || domain.endsWith('.edu') || HIGH_TRUST_DOMAINS.has(domain)) return 'high';
+    for (const pattern of LOW_TRUST_DOMAINS) {
+        if (matchesDomainPattern(domain, pattern)) return 'low';
+    }
+    return 'medium';
+};
+
+const computeSourceQualityScore = ({ title = '', snippet = '', trust = 'unknown' }) => {
+    const trustWeight = trust === 'high' ? 0.9 : trust === 'medium' ? 0.66 : trust === 'low' ? 0.22 : 0.4;
+    const snippetLen = String(snippet || '').trim().length;
+    const titleLen = String(title || '').trim().length;
+    const snippetBoost = snippetLen >= 80 ? 0.08 : snippetLen >= 40 ? 0.05 : snippetLen >= 12 ? 0.03 : 0;
+    const titleBoost = titleLen >= 30 ? 0.05 : titleLen >= 12 ? 0.03 : 0;
+    return Number(Math.min(1, trustWeight + snippetBoost + titleBoost).toFixed(4));
+};
+
+const summarizeGroundingResults = (results = []) => {
+    const enriched = (Array.isArray(results) ? results : []).map((item) => {
+        const domain = extractDomainFromUrl(item?.url || '');
+        const trust = classifySourceTrust(domain);
+        const qualityScore = computeSourceQualityScore({
+            title: item?.title || '',
+            snippet: item?.snippet || '',
+            trust,
+        });
+        return {
+            url: String(item?.url || '').trim(),
+            title: String(item?.title || '').trim(),
+            snippet: String(item?.snippet || '').trim(),
+            domain,
+            trust,
+            qualityScore,
+        };
+    }).filter((item) => item.url);
+
+    const trustedSources = enriched.filter((item) => item.trust !== 'low');
+    const blockedSources = enriched.filter((item) => item.trust === 'low');
+    const uniqueTrustedDomains = new Set(
+        trustedSources
+            .map((item) => item.domain)
+            .filter(Boolean)
+    );
+    const minimumDomainsMet = uniqueTrustedDomains.size >= 2;
+    const trustedAvg = trustedSources.length > 0
+        ? trustedSources.reduce((sum, item) => sum + Number(item.qualityScore || 0), 0) / trustedSources.length
+        : 0;
+    const overallQualityScore = Math.round(trustedAvg * 100);
+    const confidence = Number(
+        Math.max(
+            0,
+            Math.min(
+                1,
+                (trustedAvg * 0.65) +
+                (Math.min(uniqueTrustedDomains.size, 3) / 3) * 0.25 +
+                (trustedSources.length > 0 ? 0.1 : 0)
+            )
+        ).toFixed(3)
+    );
+    const groundedUsed = minimumDomainsMet && trustedSources.length > 0;
+
+    return {
+        allSources: enriched,
+        trustedSources,
+        blockedSources,
+        uniqueTrustedDomains: uniqueTrustedDomains.size,
+        minimumDomainsMet,
+        overallQualityScore,
+        confidence,
+        groundedUsed,
+    };
+};
+
+const buildGroundingContext = (sources = []) =>
+    (Array.isArray(sources) ? sources : [])
+        .slice(0, 6)
+        .map((item, index) => `${index + 1}. ${item.title}\nURL: ${item.url}\nSnippet: ${item.snippet || 'N/A'}`)
+        .join('\n\n');
+
+const extractSpokenScriptFromPrompt = (value = '') => {
+    const text = String(value || '');
+    const exactMatch = text.match(/Spoken dialogue \(exact\):\s*"([^"]+)"/i);
+    if (exactMatch?.[1]) return exactMatch[1].trim();
+    const quoteMatches = [...text.matchAll(/"([^"\n]{6,220})"/g)];
+    if (quoteMatches.length > 0) {
+        const last = quoteMatches[quoteMatches.length - 1];
+        return String(last?.[1] || '').trim();
+    }
+    return '';
+};
+
+const sanitizeSpeechText = (value = '') =>
+    String(value || '')
+        .replace(/\s+/g, ' ')
+        .replace(/\s+([,.!?;:])/g, '$1')
+        .trim();
+
+const hasAnnouncerTone = (value = '') => ANNOUNCER_TONE_PATTERN.test(String(value || ''));
+const hasRoboticTone = (value = '') => ROBOTIC_TONE_PATTERN.test(String(value || ''));
+
+const replaceSpokenScriptInPrompt = ({ promptText = '', spokenScript = '', voiceStyle = 'natural' }) => {
+    const normalizedPrompt = String(promptText || '').trim();
+    const cleanScript = sanitizeSpeechText(spokenScript);
+    if (!normalizedPrompt || !cleanScript) return normalizedPrompt;
+    const style = getVoiceStylePreset(voiceStyle);
+    const replacementLine = `Spoken dialogue (exact): "${cleanScript}"`;
+    const styleLine = `Voice style: ${style.label}. ${style.guidance}`;
+    if (/Spoken dialogue \(exact\):\s*"[^"]*"/i.test(normalizedPrompt)) {
+        const replaced = normalizedPrompt.replace(/Spoken dialogue \(exact\):\s*"[^"]*"/i, replacementLine);
+        return /Voice style:/i.test(replaced) ? replaced : `${replaced}\n${styleLine}`;
+    }
+    return `${normalizedPrompt}\n${replacementLine}\n${styleLine}`;
+};
+
+const detectFirstFramePreference = (value = '') => {
+    const text = String(value || '').trim().toLowerCase();
+    if (!text) return 'unknown';
+    const mentionsFirstFrame = NANO_BANANA_PATTERN.test(text) || FIRST_FRAME_PATTERN.test(text);
+    const isAffirmative = SIMPLE_AFFIRMATIVE_PATTERN.test(text);
+    const isNegative = SIMPLE_NEGATIVE_PATTERN.test(text) || /\bjust\s+generate\b/i.test(text);
+    if (isNegative && (mentionsFirstFrame || text.includes('reference') || text.includes('image'))) return 'skip';
+    if (isAffirmative && (mentionsFirstFrame || text === 'yes' || text === 'ok' || text === 'okay')) return 'use';
+    if (/\buse\b/.test(text) && (mentionsFirstFrame || /\breference\b/.test(text) || /\bimage\b/.test(text))) return 'use';
+    return 'unknown';
+};
+
+const resolveSpeechPreference = ({ prompt = '', userResponse = '' }) => {
+    const combined = `${prompt || ''}\n${userResponse || ''}`.trim();
+    if (!combined) return 'on';
+    if (SPEECH_NEGATIVE_PATTERN.test(combined)) return 'off';
+    if (SPEECH_REQUEST_PATTERN.test(combined)) return 'on';
+    return 'on';
+};
+
+const shouldForceGrounding = ({ prompt = '', userResponse = '', previousPlan = '' }) => {
+    const combined = `${prompt || ''}\n${userResponse || ''}\n${previousPlan || ''}`.trim();
+    if (!combined) return false;
+    return RESEARCH_REQUEST_PATTERN.test(combined);
+};
+
+const hasExplicitReferenceFrameConsent = ({
+    userResponse = '',
+    previousPlan = '',
+    memoryContext = '',
+}) => {
+    const reply = String(userResponse || '').trim().toLowerCase();
+    if (!reply) return false;
+    if (detectFirstFramePreference(reply) === 'skip') return false;
+    if (detectFirstFramePreference(reply) === 'use') return true;
+    const context = `${previousPlan || ''}\n${memoryContext || ''}`.toLowerCase();
+    const contextMentionsFirstFrame = NANO_BANANA_PATTERN.test(context) || FIRST_FRAME_PATTERN.test(context);
+    if (contextMentionsFirstFrame && /^(yes|ok|okay|sure)\b/.test(reply)) return true;
+    if (/\b(use|apply|proceed with|go ahead with)\b/.test(reply) && /\b(reference|image|first frame)\b/.test(reply)) return true;
+    return false;
+};
+
+const countWords = (value = '') =>
+    String(value || '')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean).length;
+
+const containsBannedBusinessPhrase = (value = '') => {
+    const text = String(value || '').toLowerCase();
+    if (!text) return false;
+    return BUSINESS_BANNED_PHRASES.some((phrase) => {
+        if (phrase === 'like') {
+            return /\blike\b/.test(text);
+        }
+        return text.includes(phrase);
+    });
+};
+
+const getDialogueWordRangeForDuration = (seconds = 4) => {
+    const totalSeconds = Math.max(4, Math.min(30, Number(seconds || 4)));
+    if (totalSeconds <= 4) return { min: 6, max: 10 };
+    if (totalSeconds <= 6) return { min: 10, max: 16 };
+    if (totalSeconds <= 8) return { min: 14, max: 22 };
+    if (totalSeconds <= 10) return { min: 24, max: 35 };
+    const max = Math.min(45, Math.round(totalSeconds * 3.4));
+    const min = Math.max(20, max - 10);
+    return { min, max };
+};
 
 const normalizeTextKey = (value = '') =>
     String(value || '')
@@ -361,7 +653,7 @@ const USE_CASE_PROFILES = {
             'What topic should the tutorial teach?',
             'What is the learner level?',
             'What outcome should viewers achieve?',
-            'Do you want voiceover-style pacing?',
+            'What pacing style should it use?',
         ],
         quickChips: ['Beginner tutorial', 'Quick tips', 'Step-by-step'],
     },
@@ -678,6 +970,21 @@ const dedupeList = (values = [], max = 4) => {
 const getUseCaseProfile = (useCase = 'other') =>
     USE_CASE_PROFILES[normalizeUseCase(useCase)] || USE_CASE_PROFILES.other;
 
+const shouldUseBusinessIntroTemplate = ({
+    useCase = '',
+    intentFamily = '',
+    prompt = '',
+    userResponse = '',
+    intentHint = '',
+}) => {
+    const normalizedUseCase = normalizeUseCase(useCase);
+    const normalizedIntentFamily = String(intentFamily || '').trim().toLowerCase();
+    const combinedText = `${prompt || ''}\n${userResponse || ''}\n${intentHint || ''}`.toLowerCase();
+    if (normalizedUseCase === 'financial_services') return true;
+    if (normalizedIntentFamily === 'commercial' && combinedText.includes('business')) return true;
+    return BUSINESS_TEMPLATE_TRIGGER_PATTERN.test(combinedText);
+};
+
 const MAX_CLARIFICATION_QUESTIONS = 2;
 const JUST_GENERATE_PATTERN = /\bjust\s+generate\b/i;
 
@@ -779,6 +1086,7 @@ export const generateVideoFlow = ai.defineFlow(
             resolution: z.string().optional(),
             promptEnhancement: z.boolean().optional(),
             watermark: z.boolean().optional(),
+            voiceStyle: z.string().optional(),
             outputStorageUri: z.string().optional(),
             projectId: z.string().optional(),
             location: z.string().optional(),
@@ -806,10 +1114,25 @@ export const generateVideoFlow = ai.defineFlow(
                 grounding_used: z.boolean().optional(),
                 grounding_query: z.string().optional(),
                 grounding_sources: z.array(z.string()).optional(),
+                grounding_blocked_sources: z.array(z.string()).optional(),
+                grounding_quality_score: z.number().optional(),
+                grounding_confidence: z.number().optional(),
+                grounding_unique_domains: z.number().optional(),
+                grounding_min_domains_met: z.boolean().optional(),
+                grounding_source_details: z.array(
+                    z.object({
+                        url: z.string(),
+                        domain: z.string(),
+                        trust: z.string(),
+                        quality_score: z.number(),
+                    })
+                ).optional(),
                 clarification_confidence: z.number().optional(),
                 use_case: z.string().optional(),
                 intent_family: z.string().optional(),
                 missing_fields: z.array(z.string()).optional(),
+                research_mode: z.string().optional(),
+                voice_style: z.string().optional(),
             }).optional(),
         }),
     },
@@ -828,15 +1151,21 @@ export const generateVideoFlow = ai.defineFlow(
             model,
             ratio = '16:9',
             durationSeconds = 4,
-            resolution = '720p',
+            resolution = '1080p',
             promptEnhancement = false,
+            voiceStyle = 'natural',
             outputStorageUri,
             projectId,
             location,
             veoModelId,
         } = input;
         const rawIntentHint = String(intentHint || '').trim().toLowerCase();
-        const forcedIntentHint = rawIntentHint && rawIntentHint !== 'auto' ? normalizeUseCase(rawIntentHint) : '';
+        const disableResearch = rawIntentHint === NO_RESEARCH_FAST_MODE;
+        const forcedIntentHint =
+            rawIntentHint && rawIntentHint !== 'auto' && rawIntentHint !== NO_RESEARCH_FAST_MODE
+                ? normalizeUseCase(rawIntentHint)
+                : '';
+        const selectedVoiceStyle = normalizeVoiceStyle(voiceStyle);
 
         // Helper function for Safe Generation with Fallback
         const safeGenerate = async ({ prompt, context = '', preferredModel = null }) => {
@@ -877,6 +1206,88 @@ export const generateVideoFlow = ai.defineFlow(
                 `Set VERTEX_GEMINI_MODEL_ID to a currently available model, e.g. "vertexai/gemini-3-flash-preview". ` +
                 `Last error: ${lastError instanceof Error ? lastError.message : String(lastError)}`
             );
+        };
+
+        const collectGrounding = async ({ enabled = false, searchQuery = '' }) => {
+            const normalizedQuery = String(searchQuery || '').trim();
+            const empty = {
+                allSources: [],
+                trustedSources: [],
+                blockedSources: [],
+                uniqueTrustedDomains: 0,
+                minimumDomainsMet: false,
+                overallQualityScore: 0,
+                confidence: 0,
+                groundedUsed: false,
+                contextBlock: '',
+                query: normalizedQuery,
+            };
+            if (!enabled || !normalizedQuery) return empty;
+            const rawResults = await groundedSearch(normalizedQuery, 6);
+            const summary = summarizeGroundingResults(rawResults);
+            if (summary.allSources.length > 0) {
+                console.log(
+                    `[Agent] Grounded research collected (${summary.allSources.length} sources, ${summary.uniqueTrustedDomains} trusted domains).`
+                );
+            }
+            return {
+                ...summary,
+                contextBlock: buildGroundingContext(summary.trustedSources),
+                query: normalizedQuery,
+            };
+        };
+
+        const buildResearchNote = ({ grounding, fastMode = false, fallback = '' }) => {
+            if (fastMode) return 'Research skipped (fast mode).';
+            if (!grounding || !Array.isArray(grounding.allSources) || grounding.allSources.length === 0) return '';
+            if (grounding.groundedUsed) {
+                return String(fallback || `Used ${grounding.trustedSources.length} grounded sources.`).trim();
+            }
+            if (grounding.trustedSources.length > 0 && !grounding.minimumDomainsMet) {
+                return `Found trusted sources, but need at least 2 unique domains before marking grounded.`;
+            }
+            if (grounding.blockedSources.length > 0 && grounding.trustedSources.length === 0) {
+                return 'Only low-trust sources were found, so grounding was not applied.';
+            }
+            return '';
+        };
+
+        const buildGroundingMetadata = ({
+            grounding,
+            clarificationConfidence = null,
+            researchNote = '',
+            researchMode = 'standard',
+        }) => {
+            const summary = grounding || {};
+            const sourceDetails = Array.isArray(summary.allSources)
+                ? summary.allSources
+                    .slice(0, 6)
+                    .map((item) => ({
+                        url: item.url,
+                        domain: item.domain || '',
+                        trust: item.trust || 'unknown',
+                        quality_score: Number(item.qualityScore || 0),
+                    }))
+                : [];
+            return {
+                research_note: researchNote || '',
+                grounding_used: Boolean(summary.groundedUsed),
+                grounding_query: String(summary.query || ''),
+                grounding_sources: (Array.isArray(summary.trustedSources) ? summary.trustedSources : [])
+                    .map((item) => item.url)
+                    .slice(0, 6),
+                grounding_blocked_sources: (Array.isArray(summary.blockedSources) ? summary.blockedSources : [])
+                    .map((item) => item.url)
+                    .slice(0, 6),
+                grounding_quality_score: Number(summary.overallQualityScore || 0),
+                grounding_confidence: Number(summary.confidence || 0),
+                grounding_unique_domains: Number(summary.uniqueTrustedDomains || 0),
+                grounding_min_domains_met: Boolean(summary.minimumDomainsMet),
+                grounding_source_details: sourceDetails,
+                clarification_confidence:
+                    typeof clarificationConfidence === 'number' ? Number(clarificationConfidence) : undefined,
+                research_mode: researchMode,
+            };
         };
 
         const determineResponseRoute = async ({ currentInput = '' }) => {
@@ -972,6 +1383,7 @@ ${skillContext || 'None'}`,
                 },
             };
         }
+        const researchMode = disableResearch ? 'fast_no_research' : 'standard';
 
         // --- PHASE 1: PLANNING & CLARIFICATION (First Turn) ---
         // If we don't have a userResponse yet, we need to plan.
@@ -1034,20 +1446,14 @@ Rules:
             ]);
             const modelRequestedGrounding = Boolean(parsedClassification.need_grounding);
             const fallbackGrounding = fallbackGroundingCases.has(useCase) && (confidence < 0.8 || missingFields.length > 0);
-            const needGrounding = modelRequestedGrounding || fallbackGrounding;
+            const forceGrounding = shouldForceGrounding({ prompt, userResponse: '', previousPlan: '' });
+            const needGrounding = !disableResearch && (modelRequestedGrounding || fallbackGrounding || forceGrounding);
             const searchQuery = String(parsedClassification.search_query || prompt).trim();
-
-            let groundingContext = '';
-            let groundedResults = [];
-            if (needGrounding && searchQuery) {
-                groundedResults = await groundedSearch(searchQuery, 4);
-                if (groundedResults.length > 0) {
-                    groundingContext = groundedResults
-                        .map((r, i) => `${i + 1}. ${r.title}\nURL: ${r.url}\nSnippet: ${r.snippet || 'N/A'}`)
-                        .join('\n\n');
-                    console.log(`[Agent] Grounded research collected (${groundedResults.length} sources).`);
-                }
-            }
+            const groundingSummary = await collectGrounding({
+                enabled: needGrounding,
+                searchQuery,
+            });
+            const groundingContext = groundingSummary.contextBlock;
 
             const researchResponse = await safeGenerate({
                 prompt: `You are a senior creative strategist.
@@ -1156,18 +1562,25 @@ Constraints:
                 rawChips.map((c) => compactChipText(c)).concat(profile.quickChips || []).concat('Just generate'),
                 3
             );
-            const researchNote = String(parsedPlan.research_note || '').trim();
+            const researchNote = buildResearchNote({
+                grounding: groundingSummary,
+                fastMode: disableResearch,
+                fallback: parsedPlan.research_note,
+            });
 
             if (isGenericVideoRequest(prompt)) {
                 conciseQuestion = 'Share one or two details, or I can generate now:';
                 const genericQuestionCandidates = dedupeList(
-                    missingFieldQuestions.concat([
+                    [
+                        'Do you want Nano Banana to create a first-frame image first?',
+                        'If generated, should that image be the video reference frame?',
+                    ].concat(missingFieldQuestions).concat([
                         'What type of video do you want?',
                         'Who is the target audience?',
                         'What tone should the video have?',
                         'What outcome should this drive?',
                     ]),
-                    8
+                    10
                 );
                 questionItems = selectNonRepeatedQuestions({
                     candidates: genericQuestionCandidates,
@@ -1175,12 +1588,12 @@ Constraints:
                     max: MAX_CLARIFICATION_QUESTIONS,
                 });
                 if (questionItems.length === 0) {
-                    questionItems = ['What type of video do you want?'];
+                    questionItems = ['Do you want Nano Banana to create a first-frame image first?'];
                 }
                 chips = dedupeList(
                     rawChips
                         .map((c) => compactChipText(c))
-                        .concat(['Product ad', 'Meme short', 'News brief', 'Just generate']),
+                        .concat(['Use Nano Banana first frame', 'Skip first frame', 'Just generate']),
                     3
                 );
             }
@@ -1203,13 +1616,15 @@ Constraints:
                     question: conciseQuestion,
                     question_items: questionItems,
                     chips,
-                    research_note: researchNote,
-                    grounding_used: groundedResults.length > 0,
-                    grounding_query: searchQuery,
-                    grounding_sources: groundedResults.map((item) => item.url).slice(0, 4),
+                    ...buildGroundingMetadata({
+                        grounding: groundingSummary,
+                        researchNote,
+                        researchMode,
+                    }),
                     use_case: useCase,
                     intent_family: intentFamily,
                     missing_fields: combinedMissingFields,
+                    voice_style: selectedVoiceStyle,
                 }
             };
         }
@@ -1234,6 +1649,8 @@ Return strict JSON only:
   "use_case": "one allowed value",
   "intent_family": "commercial|creative|editorial|informative|entertainment|institutional|impact|content|general",
   "confidence": 0.0,
+  "need_grounding": true|false,
+  "search_query": "short optional query",
   "missing_fields": ["field1","field2"]
 }`,
             preferredModel: 'intent',
@@ -1250,10 +1667,80 @@ Return strict JSON only:
         const executionIntentFamily = String(executionRoute.intent_family || executionProfile.family || 'general')
             .trim()
             .toLowerCase();
+        const executionConfidence = Number(executionRoute.confidence || 0);
         const executionMissingFields = dedupeList(
             Array.isArray(executionRoute.missing_fields) ? executionRoute.missing_fields : [],
             6
         );
+        const executionFallbackGroundingCases = new Set([
+            'news_update',
+            'brand_story',
+            'product_marketing',
+            'performance_ads',
+            'real_estate_listing',
+            'corporate_explainer',
+            'public_service_announcement',
+        ]);
+        const executionModelRequestedGrounding = Boolean(executionRoute.need_grounding);
+        const executionFallbackGrounding =
+            executionFallbackGroundingCases.has(executionUseCase) &&
+            (executionConfidence < 0.8 || executionMissingFields.length > 0);
+        const executionForceGrounding = shouldForceGrounding({ prompt, userResponse, previousPlan });
+        const executionNeedGrounding =
+            !disableResearch && (executionModelRequestedGrounding || executionFallbackGrounding || executionForceGrounding);
+        const executionSearchQuery = String(executionRoute.search_query || prompt || userResponse || '').trim();
+        const executionGroundingSummary = await collectGrounding({
+            enabled: executionNeedGrounding,
+            searchQuery: executionSearchQuery,
+        });
+        const executionGroundingContext = executionGroundingSummary.contextBlock;
+        const executionResearchNote = buildResearchNote({
+            grounding: executionGroundingSummary,
+            fastMode: disableResearch,
+        });
+        const firstFramePreference = detectFirstFramePreference(userResponse || '');
+        const shouldUseReferenceImage = Boolean(referenceImageUri) && firstFramePreference !== 'skip';
+        const nanoFirstFrameContext = `${previousPlan || ''}\n${memoryContext || ''}\n${userResponse || ''}`;
+        const requiresReferenceConfirmation =
+            Boolean(referenceImageUri) &&
+            (isGenericVideoRequest(prompt) ||
+                NANO_BANANA_PATTERN.test(nanoFirstFrameContext) ||
+                FIRST_FRAME_PATTERN.test(nanoFirstFrameContext));
+        const hasReferenceConsent = hasExplicitReferenceFrameConsent({
+            userResponse,
+            previousPlan,
+            memoryContext,
+        });
+
+        if (
+            requiresReferenceConfirmation &&
+            !hasReferenceConsent &&
+            firstFramePreference !== 'skip' &&
+            !JUST_GENERATE_PATTERN.test(String(userResponse || ''))
+        ) {
+            return {
+                type: 'plan',
+                content: [
+                    '**Plan**: I found a first-frame reference candidate and need your explicit confirmation before using it.',
+                    '**Question**: Please confirm this choice:\n- Should I use the generated image as the first reference frame for this video?',
+                ].join('\n\n'),
+                metadata: {
+                    thinking_line: 'Waiting for explicit first-frame confirmation.',
+                    plan: 'Use the first-frame reference only after explicit user approval.',
+                    question: 'Please confirm this choice:',
+                    question_items: ['Should I use the generated image as the first reference frame for this video?'],
+                    chips: ['Use as first frame', 'Skip first frame', 'Just generate'],
+                    ...buildGroundingMetadata({
+                        grounding: executionGroundingSummary,
+                        researchNote: executionResearchNote,
+                        researchMode,
+                    }),
+                    use_case: executionUseCase,
+                    intent_family: executionIntentFamily,
+                    voice_style: selectedVoiceStyle,
+                },
+            };
+        }
 
         const clarificationCheck = await safeGenerate({
             prompt: `You are validating whether we have enough details to generate a high-quality video without guessing.
@@ -1351,10 +1838,16 @@ Rules:
                         question: questionLead,
                         question_items: fallbackItems,
                         chips,
-                        clarification_confidence: Number(clarification.confidence || 0),
+                        ...buildGroundingMetadata({
+                            grounding: executionGroundingSummary,
+                            clarificationConfidence: Number(clarification.confidence || 0),
+                            researchNote: executionResearchNote,
+                            researchMode,
+                        }),
                         use_case: executionUseCase,
                         intent_family: executionIntentFamily,
                         missing_fields: dedupeList([...executionMissingFields, ...clarificationMissingFields], 8),
+                        voice_style: selectedVoiceStyle,
                     },
                 };
             }
@@ -1370,6 +1863,8 @@ Original request: "${prompt}"
 User refinement: "${userResponse || 'None'}"
 Prior context: "${previousPlan || ''}"
 Skill guidance: "${skillContext || 'None'}"
+Grounded sources:
+${executionGroundingContext || 'None'}
 Use case: ${executionProfile.label}
 Use case lens: ${executionProfile.planningLens}
 Intent family: ${executionIntentFamily}
@@ -1385,7 +1880,147 @@ Output plain text only.`,
         });
         smartCameraPlan = cameraPlanResponse.text.trim();
 
+        const useBusinessIntroTemplate = shouldUseBusinessIntroTemplate({
+            useCase: executionUseCase,
+            intentFamily: executionIntentFamily,
+            prompt,
+            userResponse,
+            intentHint,
+        });
+        const normalizedDurationSeconds = Math.max(4, Math.min(30, Number(durationSeconds || 4)));
+        const dialogueWordRange = getDialogueWordRangeForDuration(normalizedDurationSeconds);
+        const speechPreference = resolveSpeechPreference({ prompt, userResponse });
+        const speechRequested = speechPreference === 'on';
+        const speechSuppressed = speechPreference === 'off';
+        const voiceStylePreset = getVoiceStylePreset(selectedVoiceStyle);
+        const speechStyleGuidance = speechRequested
+            ? `Speech is requested. Voice preset: ${voiceStylePreset.label}. ${voiceStylePreset.guidance} For ${normalizedDurationSeconds}s, target ${dialogueWordRange.min}-${dialogueWordRange.max} spoken words with natural micro-pauses. Avoid announcer delivery and over-enunciation.`
+            : speechSuppressed
+                ? 'Speech is explicitly disabled by the user. Do not include voiceover, narration, dialogue, or lip-synced talking.'
+                : `Speech is not explicitly requested. Prefer visual storytelling with no narration or dialogue.`;
+        const speechRuleLine = speechRequested
+            ? `- If speech is included, keep it concise for duration (${normalizedDurationSeconds}s): ${dialogueWordRange.min}-${dialogueWordRange.max} words, natural and human in ${voiceStylePreset.label} style.`
+            : '- Do not include spoken dialogue, voiceover, narration, or lip-synced talking.';
+
         let finalPrompt = refinedPrompt;
+        if (!finalPrompt && useBusinessIntroTemplate && speechRequested) {
+            const businessTemplateResponse = await safeGenerate({
+                prompt: `ROLE: UGC Video Prompt Builder (Business INTRO)
+
+CONTEXT:
+- This is a business-service video (not a physical product).
+- Build only INTRO clip copy that creates curiosity.
+- Infer brand/service details from user input; do not copy any fixed sample content.
+
+REQUEST INPUTS:
+- Original request: "${prompt}"
+- User refinement: "${userResponse || 'None'}"
+- Prior plan/context: "${previousPlan || 'None'}"
+- Skill guidance: "${skillContext || 'None'}"
+- Grounded sources:
+${executionGroundingContext || 'None'}
+
+SCRIPT REQUIREMENTS:
+- Target clip duration: ${normalizedDurationSeconds} seconds.
+- Spoken dialogue must be ${dialogueWordRange.min}-${dialogueWordRange.max} words for this duration.
+- Voice style preset: ${voiceStylePreset.label}. ${voiceStylePreset.guidance}
+- Tone: mature, direct, conversational, slightly upbeat.
+- Hook should create tension/curiosity/relatability.
+- Do not resolve the story in this clip.
+- No salesy language.
+- Do not use voiceover-announcer style. It must sound like a real person talking naturally on camera.
+
+BANNED WORDS/PHRASES:
+${BUSINESS_BANNED_PHRASES.map((item) => `- ${item}`).join('\n')}
+
+VISUAL REQUIREMENTS:
+- Person speaks directly to camera.
+- Casual home setting (couch, kitchen, home office).
+- Phone-video vibe: handheld, natural light, slightly off-center framing.
+- Include this exact direction:
+"Character speaks at a natural, conversational pace with slight energy"
+- Keep delivery human: short clauses, natural pauses, no robotic cadence.
+
+OUTPUT (strict JSON only, no markdown):
+{
+  "video_prompt": "scene description with spoken dialogue in quotes, camera and setting details",
+  "spoken_script": "exact spoken words only"
+}`,
+                preferredModel: 'analysis',
+            });
+            try {
+                const payload = JSON.parse((businessTemplateResponse.text.match(/\{[\s\S]*\}/) || [null])[0] || '{}');
+                const candidateVideoPrompt = String(payload.video_prompt || '').trim();
+                const candidateSpokenScript = String(payload.spoken_script || '').trim();
+                const spokenWordCount = countWords(candidateSpokenScript);
+                const hasBannedPhrase = containsBannedBusinessPhrase(candidateSpokenScript);
+                if (
+                    candidateVideoPrompt &&
+                    candidateSpokenScript &&
+                    spokenWordCount >= dialogueWordRange.min &&
+                    spokenWordCount <= dialogueWordRange.max &&
+                    !hasBannedPhrase
+                ) {
+                    finalPrompt = [
+                        candidateVideoPrompt,
+                        `Spoken dialogue (exact): "${candidateSpokenScript}"`,
+                    ].join('\n');
+                }
+            } catch {
+                // Fall through to default prompt generation.
+            }
+        }
+        if (!finalPrompt && useBusinessIntroTemplate && !speechRequested) {
+            const businessVisualTemplateResponse = await safeGenerate({
+                prompt: `ROLE: UGC Video Prompt Builder (Business INTRO, VISUAL-ONLY)
+
+CONTEXT:
+- This is a business-service video (not a physical product).
+- Build only INTRO clip copy that creates curiosity.
+- Infer brand/service details from user input; do not copy any fixed sample content.
+- User did not ask for speech, so this clip must be visual-only.
+
+REQUEST INPUTS:
+- Original request: "${prompt}"
+- User refinement: "${userResponse || 'None'}"
+- Prior plan/context: "${previousPlan || 'None'}"
+- Skill guidance: "${skillContext || 'None'}"
+- Grounded sources:
+${executionGroundingContext || 'None'}
+
+SCRIPT REQUIREMENTS:
+- Target clip duration: ${normalizedDurationSeconds} seconds.
+- No dialogue, no voiceover, no narration, no on-screen speaking.
+- Use visual tension/curiosity/relatability only.
+- Tone: mature, direct, visually clear.
+- Do not resolve the story in this clip.
+- No salesy language.
+
+VISUAL REQUIREMENTS:
+- Person can appear on camera but should not speak.
+- Casual home setting (couch, kitchen, home office).
+- Phone-video vibe: handheld, natural light, slightly off-center framing.
+
+OUTPUT (strict JSON only, no markdown):
+{
+  "video_prompt": "scene description with camera and setting details, no spoken lines"
+}`,
+                preferredModel: 'analysis',
+            });
+            try {
+                const payload = JSON.parse((businessVisualTemplateResponse.text.match(/\{[\s\S]*\}/) || [null])[0] || '{}');
+                const candidateVideoPrompt = String(payload.video_prompt || '').trim();
+                if (candidateVideoPrompt) {
+                    finalPrompt = [
+                        candidateVideoPrompt,
+                        'No spoken dialogue or voiceover.',
+                    ].join('\n');
+                }
+            } catch {
+                // Fall through to default prompt generation.
+            }
+        }
+
         if (!finalPrompt) {
             const promptGenResponse = await safeGenerate({
                 prompt: `You are an expert prompt engineer for Veo (Google's video generation model).
@@ -1400,10 +2035,14 @@ Output plain text only.`,
       Required Focus Fields: ${executionProfile.requiredFields.join(', ')}
       Skill Guidance:
       ${skillContext || 'None'}
+      Grounded Sources:
+      ${executionGroundingContext || 'None'}
       Smart Camera Planner:
       ${smartCameraPlan || 'Use a clean cinematic progression'}
       Reference Image:
-      ${referenceImageUri ? 'A first-frame reference image will be provided separately by the API.' : 'None.'}
+      ${shouldUseReferenceImage ? 'A first-frame reference image will be provided separately by the API.' : 'None.'}
+      Audio Realism Guidance:
+      ${speechStyleGuidance}
       
       Write a highly detailed, production-ready refined prompt for Veo 3.1.
       The refined prompt must follow the user refinement exactly and merge it with the original request.
@@ -1422,6 +2061,8 @@ Output plain text only.`,
       - Shot List must contain exactly 4 beats in order, each one sentence.
       - Keep language concrete and visually testable.
       - Mention camera movement and lighting explicitly.
+      ${speechRuleLine}
+      - If speech is included, avoid robotic or voiceover-announcer tone.
       - If user adds extra instructions, prioritize them over defaults.
       - Align script structure with this use case:
         ${executionProfile.label} -> ${executionProfile.planningLens}
@@ -1432,6 +2073,109 @@ Output plain text only.`,
             finalPrompt = promptGenResponse.text;
         }
 
+        const enforceSpeechRules = async (promptText = '') => {
+            const normalizedPrompt = String(promptText || '').trim();
+            if (!normalizedPrompt || !speechRequested) {
+                return {
+                    prompt: normalizedPrompt,
+                    spokenScript: extractSpokenScriptFromPrompt(normalizedPrompt),
+                };
+            }
+
+            const currentScript = sanitizeSpeechText(extractSpokenScriptFromPrompt(normalizedPrompt));
+            const currentWordCount = countWords(currentScript);
+            const requiresWordCountRewrite =
+                !currentScript ||
+                currentWordCount < dialogueWordRange.min ||
+                currentWordCount > dialogueWordRange.max;
+            const requiresToneRewrite = hasAnnouncerTone(currentScript) || hasRoboticTone(currentScript);
+            const hasBannedBusinessLanguage = useBusinessIntroTemplate && containsBannedBusinessPhrase(currentScript);
+            if (!requiresWordCountRewrite && !requiresToneRewrite && !hasBannedBusinessLanguage) {
+                return {
+                    prompt: replaceSpokenScriptInPrompt({
+                        promptText: normalizedPrompt,
+                        spokenScript: currentScript,
+                        voiceStyle: selectedVoiceStyle,
+                    }),
+                    spokenScript: currentScript,
+                };
+            }
+
+            try {
+                const rewriteResponse = await safeGenerate({
+                    prompt: `You are rewriting short spoken dialogue for a human on-camera delivery.
+
+Input refined prompt:
+${normalizedPrompt}
+
+Rewrite requirements:
+- Keep the same meaning and scene intent.
+- Spoken script must be ${dialogueWordRange.min}-${dialogueWordRange.max} words.
+- Voice style: ${voiceStylePreset.label}. ${voiceStylePreset.guidance}
+- Must sound like a real person (no robotic cadence).
+- Must NOT use announcer language.
+- Avoid these terms/phrases: introducing, presenting, discover, unleash, revolutionary, ultimate, don't miss, act now, limited time.
+- Return strict JSON only:
+{
+  "spoken_script": "exact spoken line"
+}
+`,
+                    preferredModel: 'analysis',
+                });
+                const payload = JSON.parse((rewriteResponse.text.match(/\{[\s\S]*\}/) || [null])[0] || '{}');
+                const rewritten = sanitizeSpeechText(payload?.spoken_script || '');
+                const rewrittenWords = countWords(rewritten);
+                const rewrittenValid =
+                    rewritten &&
+                    rewrittenWords >= dialogueWordRange.min &&
+                    rewrittenWords <= dialogueWordRange.max &&
+                    !hasAnnouncerTone(rewritten) &&
+                    !hasRoboticTone(rewritten) &&
+                    !(useBusinessIntroTemplate && containsBannedBusinessPhrase(rewritten));
+                if (rewrittenValid) {
+                    return {
+                        prompt: replaceSpokenScriptInPrompt({
+                            promptText: normalizedPrompt,
+                            spokenScript: rewritten,
+                            voiceStyle: selectedVoiceStyle,
+                        }),
+                        spokenScript: rewritten,
+                    };
+                }
+            } catch {
+                // Fall through to deterministic fallback below.
+            }
+
+            const fallbackScript = sanitizeSpeechText(currentScript || 'I finally looked into this and realized I had been overthinking it for years.');
+            const fallbackWords = countWords(fallbackScript);
+            if (
+                fallbackWords >= dialogueWordRange.min &&
+                fallbackWords <= dialogueWordRange.max &&
+                !hasAnnouncerTone(fallbackScript) &&
+                !hasRoboticTone(fallbackScript)
+            ) {
+                return {
+                    prompt: replaceSpokenScriptInPrompt({
+                        promptText: normalizedPrompt,
+                        spokenScript: fallbackScript,
+                        voiceStyle: selectedVoiceStyle,
+                    }),
+                    spokenScript: fallbackScript,
+                };
+            }
+            return {
+                prompt: replaceSpokenScriptInPrompt({
+                    promptText: normalizedPrompt,
+                    spokenScript: 'I put this off for too long, then one call changed how I think about protecting my family.',
+                    voiceStyle: selectedVoiceStyle,
+                }),
+                spokenScript: 'I put this off for too long, then one call changed how I think about protecting my family.',
+            };
+        };
+
+        const speechEnforcement = await enforceSpeechRules(finalPrompt);
+        finalPrompt = speechEnforcement.prompt;
+
         console.log(`[Agent] Final Prompt generated: ${finalPrompt}`);
 
         if (previewOnly) {
@@ -1440,8 +2184,14 @@ Output plain text only.`,
                 content: `**Refined Prompt**\n${finalPrompt}`,
                 metadata: {
                     enhanced_prompt: finalPrompt,
+                    ...buildGroundingMetadata({
+                        grounding: executionGroundingSummary,
+                        researchNote: executionResearchNote,
+                        researchMode,
+                    }),
                     use_case: executionUseCase,
                     intent_family: executionIntentFamily,
+                    voice_style: selectedVoiceStyle,
                 },
             };
         }
@@ -1483,7 +2233,7 @@ Output plain text only.`,
             },
         };
 
-        if (referenceImageUri) {
+        if (shouldUseReferenceImage) {
             const imageMimeType = String(referenceImageMimeType || '').trim() || inferImageMimeTypeFromGcsUri(referenceImageUri);
             requestBody.instances[0].image = {
                 gcsUri: referenceImageUri,
@@ -1602,8 +2352,14 @@ Output plain text only.`,
         result.metadata = {
             ...metadata,
             enhanced_prompt: finalPrompt,
+            ...buildGroundingMetadata({
+                grounding: executionGroundingSummary,
+                researchNote: executionResearchNote,
+                researchMode,
+            }),
             use_case: executionUseCase,
             intent_family: executionIntentFamily,
+            voice_style: selectedVoiceStyle,
         };
 
         return result;

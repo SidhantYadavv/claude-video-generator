@@ -9,27 +9,21 @@ const BottomBar = ({
     duration, setDuration,
     targetLength, setTargetLength,
     stitchTransition, setStitchTransition,
-    voiceoverMap, setVoiceoverMap,
     resolution, setResolution,
     watermark, setWatermark,
+    voiceStyle = 'natural', setVoiceStyle,
     isGenerating, onGenerate,
     skills = [],
     selectedSkillIds = [],
     setSelectedSkillIds,
-    customSkillPrompt = '',
-    setCustomSkillPrompt,
     onImageUpload,
     onClearReferenceImage,
     uploadedImagePreviewUrl,
     isUploadingImage = false,
-    templates = [],
-    onApplyTemplate,
-    onDeleteTemplate,
     estimatedCredits = 0,
     remainingCredits = null,
 }) => {
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-    const [isTemplateOpen, setIsTemplateOpen] = useState(false);
     const timeoutRef = React.useRef(null);
     const modelOptions = [
         { value: 'veo-3.1-fast-generate-001', label: 'Veo 3.1 Fast' },
@@ -85,58 +79,6 @@ const BottomBar = ({
 
                     {/* Right Side Controls */}
                     <div className="flex items-center gap-2 pr-2">
-                        <select
-                            value={intentHint || 'auto'}
-                            onChange={(event) => setIntentHint && setIntentHint(event.target.value)}
-                            className="hidden md:block max-w-44 rounded-full border border-cyan-300/30 bg-cyan-500/10 px-3 py-1.5 text-[11px] font-medium text-cyan-100 outline-none"
-                            title="Generation mode"
-                        >
-                            {INTENT_MODE_OPTIONS.map((option) => (
-                                <option key={option.value} value={option.value}>
-                                    {option.label}
-                                </option>
-                            ))}
-                        </select>
-                        <div className="relative">
-                            <button
-                                onClick={() => setIsTemplateOpen((prev) => !prev)}
-                                className="bg-gray-800 hover:bg-gray-700 text-xs text-gray-300 px-3 py-1.5 rounded-full border border-gray-600 transition-colors whitespace-nowrap"
-                            >
-                                Templates
-                            </button>
-                            {isTemplateOpen && (
-                                <div className="absolute bottom-full right-0 mb-2 w-72 rounded-xl border border-gray-700 bg-brand-panel p-3 shadow-xl">
-                                    <p className="mb-2 text-[11px] uppercase tracking-wide text-gray-400">Successful Prompts</p>
-                                    <div className="max-h-56 overflow-y-auto space-y-2 pr-1">
-                                        {templates.length === 0 && <p className="text-xs text-gray-500">No saved templates yet.</p>}
-                                        {templates.map((template) => (
-                                            <div key={template.id} className="rounded-lg border border-gray-700 bg-brand-dark p-2">
-                                                <p className="text-xs text-gray-200 truncate">{template.name}</p>
-                                                <p className="mt-1 max-h-8 overflow-hidden text-[11px] text-gray-400">{template.prompt}</p>
-                                                <div className="mt-2 flex items-center justify-end gap-2">
-                                                    <button
-                                                        onClick={() => {
-                                                            onApplyTemplate && onApplyTemplate(template.prompt);
-                                                            setIsTemplateOpen(false);
-                                                        }}
-                                                        className="text-[11px] text-indigo-300 hover:text-indigo-200"
-                                                    >
-                                                        Apply
-                                                    </button>
-                                                    <button
-                                                        onClick={() => onDeleteTemplate && onDeleteTemplate(template.id)}
-                                                        className="text-[11px] text-red-300 hover:text-red-200"
-                                                    >
-                                                        Delete
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-
                         {/* Settings Trigger with Hover Popup */}
                         <div
                             className="relative"
@@ -172,6 +114,19 @@ const BottomBar = ({
                                                             {option.label}
                                                         </option>
                                                     ))}
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Voice Style</label>
+                                                <select
+                                                    value={voiceStyle || 'natural'}
+                                                    onChange={(event) => setVoiceStyle && setVoiceStyle(event.target.value)}
+                                                    className="w-full bg-brand-dark border border-gray-600 rounded p-1.5 text-xs text-white outline-none"
+                                                >
+                                                    <option value="natural">Natural</option>
+                                                    <option value="calm">Calm</option>
+                                                    <option value="energetic">Energetic</option>
+                                                    <option value="authoritative">Authoritative</option>
                                                 </select>
                                             </div>
                                             {/* Model */}
@@ -210,9 +165,9 @@ const BottomBar = ({
                                                 <input
                                                     type="range" min="4" max="30" step="2"
                                                     className="w-full accent-brand-accent h-1 bg-gray-700 rounded-lg appearance-none cursor-pointer"
-                                                    value={Number(targetLength || 8)}
+                                                    value={Number(targetLength || 4)}
                                                     onChange={(e) => {
-                                                        const rawValue = Number(e.target.value || 8);
+                                                        const rawValue = Number(e.target.value || 4);
                                                         const value = rawValue % 2 === 0 ? rawValue : rawValue - 1;
                                                         if (setTargetLength) setTargetLength(value);
                                                         if (setDuration) setDuration(`${Math.min(8, value)}s`);
@@ -236,15 +191,6 @@ const BottomBar = ({
                                                         </button>
                                                     ))}
                                                 </div>
-                                            </div>
-                                            <div>
-                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Voiceover Timing Map</label>
-                                                <textarea
-                                                    value={voiceoverMap || ''}
-                                                    onChange={(e) => setVoiceoverMap && setVoiceoverMap(e.target.value)}
-                                                    className="w-full bg-brand-dark border border-gray-600 rounded p-1.5 text-xs text-white outline-none min-h-16"
-                                                    placeholder={"0-8: Hook line\n8-16: Product proof\n16-24: CTA build\n24-30: Final CTA"}
-                                                />
                                             </div>
                                             {/* Resolution */}
                                             <div>
@@ -289,16 +235,6 @@ const BottomBar = ({
                                                         );
                                                     })}
                                                 </div>
-                                            </div>
-                                            {/* Custom Skill Prompt */}
-                                            <div>
-                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Custom System Prompt</label>
-                                                <textarea
-                                                    value={customSkillPrompt}
-                                                    onChange={(e) => setCustomSkillPrompt && setCustomSkillPrompt(e.target.value)}
-                                                    className="w-full bg-brand-dark border border-gray-600 rounded p-1.5 text-xs text-white outline-none min-h-16"
-                                                    placeholder="Optional shared guidance for this generation..."
-                                                />
                                             </div>
                                         </div>
                                         {/* Arrow pointing down */}
@@ -371,6 +307,8 @@ const BottomBar = ({
                 <span>{stitchTransition}</span>
                 <span className="mx-2">•</span>
                 <span>{selectedIntentLabel}</span>
+                <span className="mx-2">•</span>
+                <span>{voiceStyle}</span>
             </div>
         </div>
     );

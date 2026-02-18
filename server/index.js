@@ -10,6 +10,7 @@ import { fileURLToPath } from 'url';
 import os from 'os';
 import { spawn } from 'child_process';
 import Stripe from 'stripe';
+import { GoogleAuth } from 'google-auth-library';
 import {
   addAgentMemoryEntry,
   checkGenerateAllowed,
@@ -215,6 +216,213 @@ const parseDataUrl = (value = '') => {
   };
 };
 
+const normalizeFirstFrameAspectRatio = (value = '16:9') => {
+  const ratio = String(value || '').trim();
+  if (ratio === '9:16') return '9:16';
+  if (ratio === '1:1') return '1:1';
+  return '16:9';
+};
+
+const isModelNotFoundErrorMessage = (value = '') => {
+  const text = String(value || '').toLowerCase();
+  return text.includes('not_found') && text.includes('model');
+};
+
+const normalizeImageModelCandidates = () => {
+  const preferredNanoModel = String(process.env.VERTEX_NANO_BANANA_MODEL_ID || '').trim();
+  const configured = [
+    preferredNanoModel,
+    process.env.VERTEX_FIRST_FRAME_MODEL_ID,
+    process.env.VERTEX_IMAGE_MODEL_ID,
+  ]
+    .map((item) => String(item || '').trim())
+    .filter(Boolean);
+  return [
+    ...new Set(
+      configured.concat([
+        'imagen-3.0-fast-generate-001',
+        'imagen-3.0-generate-001',
+        'imagen-4.0-fast-generate-001',
+      ])
+    ),
+  ];
+};
+
+const findGeneratedImagePrediction = (value) => {
+  if (!value) return null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findGeneratedImagePrediction(item);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (typeof value !== 'object') return null;
+  if (Array.isArray(value.predictions) && value.predictions.length > 0) {
+    for (const prediction of value.predictions) {
+      const found = findGeneratedImagePrediction(prediction);
+      if (found) return found;
+    }
+  }
+  if (typeof value.bytesBase64Encoded === 'string' && value.bytesBase64Encoded.trim()) {
+    return {
+      bytesBase64Encoded: value.bytesBase64Encoded,
+      mimeType: String(value.mimeType || 'image/png').trim() || 'image/png',
+    };
+  }
+  if (typeof value.gcsUri === 'string' && value.gcsUri.startsWith('gs://')) {
+    return {
+      gcsUri: value.gcsUri,
+      mimeType: String(value.mimeType || 'image/png').trim() || 'image/png',
+    };
+  }
+  for (const child of Object.values(value)) {
+    const found = findGeneratedImagePrediction(child);
+    if (found) return found;
+  }
+  return null;
+};
+
+const normalizeFirstFrameTemplateVariant = (value = '') => {
+  const normalized = String(value || '').trim().toUpperCase();
+  if (normalized === 'A') return 'A';
+  if (normalized === 'B') return 'B';
+  return '';
+};
+
+const pickFirstFrameTemplateVariant = (seed = '') => {
+  const normalized = String(seed || '');
+  let hash = 0;
+  for (let i = 0; i < normalized.length; i += 1) {
+    hash = (hash * 31 + normalized.charCodeAt(i)) >>> 0;
+  }
+  return hash % 2 === 0 ? 'A' : 'B';
+};
+
+const buildFirstFramePrompt = ({
+  prompt = '',
+  userResponse = '',
+  previousPlan = '',
+  templateVariant = '',
+}) => {
+  const basePrompt = String(prompt || '').trim();
+  const responseText = String(userResponse || '').trim();
+  const planText = String(previousPlan || '').trim();
+  const variantSeed = [basePrompt, responseText, planText].filter(Boolean).join(' | ');
+  const resolvedVariant = normalizeFirstFrameTemplateVariant(templateVariant) || pickFirstFrameTemplateVariant(variantSeed);
+  const variantLines =
+    resolvedVariant === 'B'
+      ? [
+          'Template B: UGC realism. Use candid handheld framing and lived-in background details.',
+          'Prioritize natural expression, realistic eye contact, and subtle micro-movements.',
+          'Maintain continuity-safe composition suitable for frame-to-video generation.',
+        ]
+      : [
+          'Template A: Cinematic realism. Use stable composition with balanced subject framing.',
+          'Prioritize lens realism, natural depth falloff, and high-fidelity texture detail.',
+          'Maintain continuity-safe composition suitable for frame-to-video generation.',
+        ];
+  const promptText = [
+    basePrompt,
+    responseText ? `User clarification: ${responseText}` : '',
+    planText ? `Plan context: ${planText}` : '',
+    'Generate one photorealistic first frame only.',
+    'Single subject focus, natural lighting, cinematic depth, realistic skin tones and textures.',
+    'No text overlay, no subtitles, no logos, no watermark, no split screens.',
+    ...variantLines,
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return {
+    promptText,
+    templateVariant: resolvedVariant,
+  };
+};
+
+const generateFirstFrameImage = async ({
+  prompt = '',
+  userResponse = '',
+  previousPlan = '',
+  ratio = '16:9',
+  templateVariant = '',
+  projectId = '',
+  location = 'us-central1',
+}) => {
+  const built = buildFirstFramePrompt({ prompt, userResponse, previousPlan, templateVariant });
+  const firstFramePrompt = built.promptText;
+  if (!firstFramePrompt) {
+    throw new Error('Missing first-frame prompt input.');
+  }
+  const auth = new GoogleAuth({
+    projectId,
+    scopes: ['https://www.googleapis.com/auth/cloud-platform'],
+  });
+  const client = await auth.getClient();
+  const accessToken = await client.getAccessToken();
+  const bearerToken = typeof accessToken === 'string' ? accessToken : accessToken?.token;
+  if (!bearerToken) {
+    throw new Error('Failed to obtain Google access token for first-frame image generation.');
+  }
+
+  const modelCandidates = normalizeImageModelCandidates();
+  const aspectRatio = normalizeFirstFrameAspectRatio(ratio);
+  let lastError = null;
+
+  for (const modelId of modelCandidates) {
+    try {
+      const predictUrl = `https://${location}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${location}/publishers/google/models/${modelId}:predict`;
+      const response = await fetch(predictUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${bearerToken}`,
+        },
+        body: JSON.stringify({
+          instances: [{ prompt: firstFramePrompt }],
+          parameters: {
+            sampleCount: 1,
+            aspectRatio,
+            personGeneration: 'allow_adult',
+            safetySetting: 'block_only_high',
+          },
+        }),
+      });
+      if (!response.ok) {
+        const errorText = await response.text();
+        if (isModelNotFoundErrorMessage(errorText)) {
+          lastError = new Error(errorText);
+          continue;
+        }
+        throw new Error(`First-frame generation failed (${response.status}): ${errorText}`);
+      }
+      const payload = await response.json();
+      const prediction = findGeneratedImagePrediction(payload);
+      if (!prediction) {
+        throw new Error('First-frame generation returned no image payload.');
+      }
+      return {
+        ...prediction,
+        modelId,
+        templateVariant: built.templateVariant,
+        promptTemplateVersion: 'v1',
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (isModelNotFoundErrorMessage(message)) {
+        lastError = error;
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  throw new Error(
+    `No valid first-frame image model found. Tried: ${modelCandidates.join(', ')}. ` +
+    `Set VERTEX_FIRST_FRAME_MODEL_ID to an available image model. ` +
+    `Last error: ${lastError instanceof Error ? lastError.message : String(lastError || 'unknown')}`
+  );
+};
+
 const runCommand = (command, args) =>
   new Promise((resolve, reject) => {
     const child = spawn(command, args);
@@ -245,6 +453,69 @@ const runCommand = (command, args) =>
       reject(new Error(`${command} exited with code ${code}: ${stderr || stdout}`));
     });
   });
+
+const extensionFromMimeType = (mimeType = 'image/png') => {
+  const normalized = String(mimeType || '').toLowerCase();
+  if (normalized.includes('jpeg') || normalized.includes('jpg')) return 'jpg';
+  if (normalized.includes('webp')) return 'webp';
+  if (normalized.includes('gif')) return 'gif';
+  return 'png';
+};
+
+const createCompressedPreviewImage = async ({ buffer, mimeType = 'image/png' }) => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'first-frame-preview-'));
+  const inputPath = path.join(tempDir, `input.${extensionFromMimeType(mimeType)}`);
+  const outputPath = path.join(tempDir, 'preview.webp');
+  try {
+    await fs.writeFile(inputPath, buffer);
+    await runCommand('ffmpeg', [
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-i',
+      inputPath,
+      '-vf',
+      'scale=960:-2:force_original_aspect_ratio=decrease:flags=lanczos',
+      '-c:v',
+      'libwebp',
+      '-quality',
+      '72',
+      '-compression_level',
+      '6',
+      '-preset',
+      'photo',
+      outputPath,
+    ]);
+    const previewBuffer = await fs.readFile(outputPath);
+    if (!previewBuffer?.length) {
+      return { buffer, mimeType };
+    }
+    return {
+      buffer: previewBuffer,
+      mimeType: 'image/webp',
+    };
+  } catch (error) {
+    console.warn('Preview compression fallback to original image:', error?.message || error);
+    return { buffer, mimeType };
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  }
+};
+
+const getSignedReadUrl = async (file, expiresInMs = 7 * 24 * 60 * 60 * 1000) => {
+  try {
+    const [url] = await file.getSignedUrl({
+      version: 'v4',
+      action: 'read',
+      expires: Date.now() + expiresInMs,
+    });
+    return url;
+  } catch (error) {
+    console.warn('Unable to create signed preview URL:', error?.message || error);
+    return '';
+  }
+};
 
 const ffprobeDuration = async (filePath) => {
   const { stdout } = await runCommand('ffprobe', [
@@ -339,14 +610,14 @@ const categorizeGenerationError = (error) => {
 };
 
 const estimateGenerationCredits = ({
-  durationSeconds = 8,
+  durationSeconds = 4,
   model = '',
-  resolution = '720p',
+  resolution = '1080p',
   ratio = '16:9',
 }) => {
-  const seconds = Math.max(4, Math.min(30, Number(durationSeconds || 8)));
+  const seconds = Math.max(4, Math.min(30, Number(durationSeconds || 4)));
   const modelValue = String(model || '').trim();
-  const resolutionValue = String(resolution || '720p').trim().toLowerCase();
+  const resolutionValue = String(resolution || '1080p').trim().toLowerCase();
   const ratioValue = String(ratio || '16:9').trim();
 
   const modelMultiplier = modelValue === 'veo-3.1-generate-001' ? 1.65 : 1;
@@ -957,7 +1228,7 @@ const executeWorkflowNode = async ({
       intentHint: String(config.intentHint || 'auto'),
       ratio: String(config.ratio || '16:9'),
       durationSeconds: Number(config.durationSeconds || 4),
-      resolution: String(config.resolution || '720p'),
+      resolution: String(config.resolution || '1080p'),
       model: String(config.model || ''),
       outputStorageUri: process.env.VERTEX_OUTPUT_GCS_URI,
       projectId: process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT,
@@ -1136,7 +1407,7 @@ const buildDefaultWorkflowGraph = () => ({
         promptTemplate: '{{nodes.prompt.text}}',
         durationSeconds: 4,
         ratio: '16:9',
-        resolution: '720p',
+        resolution: '1080p',
         intentHint: 'auto',
       },
     },
@@ -1894,17 +2165,134 @@ app.post('/api/upload-reference-image', requireApiAuth, async (req, res) => {
     await file.save(parsed.buffer, {
       contentType: mimeType || parsed.mimeType || 'image/jpeg',
       resumable: false,
+      metadata: {
+        cacheControl: 'private, max-age=31536000, immutable',
+      },
     });
     const gcsUri = `gs://${bucketName}/${objectPath}`;
     const apiBaseUrl = buildApiBaseUrl(req);
+    const previewCdnUrl = await getSignedReadUrl(file);
     res.json({
       gcsUri,
       previewUrl: `${apiBaseUrl}/api/reference-image-file?gcsUri=${encodeURIComponent(gcsUri)}`,
+      previewCdnUrl: previewCdnUrl || null,
       mimeType: mimeType || parsed.mimeType || 'image/jpeg',
     });
   } catch (error) {
     console.error('Upload reference image error:', error);
     res.status(500).send(error instanceof Error ? error.message : 'Failed to upload image');
+  }
+});
+
+app.post('/api/generate-first-frame', requireApiAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+
+    const prompt = String(req.body?.prompt || '').trim();
+    const userResponse = String(req.body?.userResponse || '').trim();
+    const previousPlan = String(req.body?.previousPlan || '').trim();
+    const templateVariant = normalizeFirstFrameTemplateVariant(req.body?.templateVariant || '');
+    const ratio = normalizeFirstFrameAspectRatio(req.body?.ratio || '16:9');
+    const projectId = process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT;
+    const location = process.env.GCP_LOCATION || 'us-central1';
+    const bucketName = parseBucketFromOutputUri();
+
+    if (!prompt) {
+      res.status(400).send('Missing prompt.');
+      return;
+    }
+    if (!projectId) {
+      res.status(500).send('Missing GCP_PROJECT_ID (or GOOGLE_CLOUD_PROJECT) on server.');
+      return;
+    }
+    if (!bucketName) {
+      res.status(500).send('Missing VERTEX_OUTPUT_GCS_URI bucket configuration');
+      return;
+    }
+
+    const generated = await generateFirstFrameImage({
+      prompt,
+      userResponse,
+      previousPlan,
+      ratio,
+      templateVariant,
+      projectId,
+      location,
+    });
+
+    let mimeType = String(generated.mimeType || 'image/png').trim() || 'image/png';
+    let buffer = null;
+    let sourceGcsUri = '';
+
+    if (generated.bytesBase64Encoded) {
+      buffer = Buffer.from(generated.bytesBase64Encoded, 'base64');
+    } else if (generated.gcsUri) {
+      sourceGcsUri = generated.gcsUri;
+      const parsedSource = parseGcsUri(sourceGcsUri);
+      if (!parsedSource) {
+        throw new Error('Invalid generated image URI from model response.');
+      }
+      const [downloaded] = await storage.bucket(parsedSource.bucketName).file(parsedSource.objectPath).download();
+      buffer = downloaded;
+      const [meta] = await storage.bucket(parsedSource.bucketName).file(parsedSource.objectPath).getMetadata();
+      if (meta?.contentType) mimeType = String(meta.contentType);
+    }
+
+    if (!buffer || !buffer.length) {
+      throw new Error('Generated first frame contains no image bytes.');
+    }
+
+    const ext = extensionFromMimeType(mimeType);
+    const objectPath = `reference-images/${userId}/${Date.now()}-${randomUUID()}.${ext}`;
+    const file = storage.bucket(bucketName).file(objectPath);
+    await file.save(buffer, {
+      contentType: mimeType,
+      resumable: false,
+      metadata: {
+        cacheControl: 'private, max-age=31536000, immutable',
+      },
+    });
+    const gcsUri = `gs://${bucketName}/${objectPath}`;
+
+    const compressedPreview = await createCompressedPreviewImage({ buffer, mimeType });
+    const compressedExt = extensionFromMimeType(compressedPreview.mimeType);
+    const previewObjectPath = `reference-images/${userId}/previews/${Date.now()}-${randomUUID()}.${compressedExt}`;
+    const previewFile = storage.bucket(bucketName).file(previewObjectPath);
+    await previewFile.save(compressedPreview.buffer, {
+      contentType: compressedPreview.mimeType,
+      resumable: false,
+      metadata: {
+        cacheControl: 'public, max-age=31536000, s-maxage=31536000, immutable',
+      },
+    });
+    const previewGcsUri = `gs://${bucketName}/${previewObjectPath}`;
+    const apiBaseUrl = buildApiBaseUrl(req);
+    const previewUrl = `${apiBaseUrl}/api/reference-image-file?gcsUri=${encodeURIComponent(previewGcsUri)}`;
+    const previewCdnUrl = await getSignedReadUrl(previewFile);
+    const dataUrl = compressedPreview.buffer.length <= 350 * 1024
+      ? `data:${compressedPreview.mimeType};base64,${compressedPreview.buffer.toString('base64')}`
+      : null;
+
+    res.json({
+      gcsUri,
+      sourceGcsUri: sourceGcsUri || null,
+      previewUrl,
+      compressedPreviewUrl: previewUrl,
+      previewCdnUrl: previewCdnUrl || null,
+      previewGcsUri,
+      mimeType,
+      modelId: generated.modelId || null,
+      templateVariant: generated.templateVariant || templateVariant || null,
+      promptTemplateVersion: generated.promptTemplateVersion || 'v1',
+      dataUrl,
+    });
+  } catch (error) {
+    console.error('Generate first frame error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to generate first frame');
   }
 });
 
@@ -1955,6 +2343,13 @@ app.get('/api/reference-image-file', requireApiAuth, async (req, res) => {
     const [fileMetadata] = await file.getMetadata();
     res.setHeader('Content-Type', fileMetadata.contentType || 'image/jpeg');
     res.setHeader('Content-Length', String(fileMetadata.size));
+    res.setHeader(
+      'Cache-Control',
+      fileMetadata.cacheControl || 'private, max-age=86400, stale-while-revalidate=86400'
+    );
+    if (fileMetadata.etag) {
+      res.setHeader('ETag', String(fileMetadata.etag));
+    }
     file.createReadStream().pipe(res);
   } catch (error) {
     console.error('Reference image stream error:', error);
@@ -2140,13 +2535,16 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
     promptEnhancement,
     watermark,
     skillIds,
-    customSkillPrompt,
     intentHint,
-    referenceImageUri,
-    referenceImageMimeType,
+    voiceStyle,
+    referenceImageUri: rawReferenceImageUri,
+    referenceImageMimeType: rawReferenceImageMimeType,
     conversationId = 'default',
   } =
     req.body ?? {};
+
+  const referenceImageUri = String(rawReferenceImageUri || '').trim();
+  const referenceImageMimeType = String(rawReferenceImageMimeType || '').trim();
 
   if (!prompt || typeof prompt !== 'string') {
     res.status(400).send('Missing prompt.');
@@ -2263,9 +2661,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       .filter((skill) => selectedSkillIdSet.has(skill.id))
       .map((skill) => `# ${skill.label}\n${skill.content}`)
       .join('\n\n');
-    const combinedSkillContext = [selectedSkillContent, String(customSkillPrompt || '').trim()]
-      .filter(Boolean)
-      .join('\n\n');
+    const combinedSkillContext = selectedSkillContent;
 
     const flowRunResult = await generateVideoFlow.run({
       prompt,
@@ -2284,6 +2680,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       watermark,
       skillContext: combinedSkillContext,
       intentHint,
+      voiceStyle,
       referenceImageUri,
       referenceImageMimeType,
       outputStorageUri,
@@ -2326,12 +2723,32 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         researchNote: result?.metadata?.research_note || '',
         useCase: result?.metadata?.use_case || 'other',
         intentFamily: result?.metadata?.intent_family || 'general',
+        researchMode: result?.metadata?.research_mode || 'standard',
+        voiceStyle: result?.metadata?.voice_style || 'natural',
         missingFields: Array.isArray(result?.metadata?.missing_fields) ? result.metadata.missing_fields : [],
         grounding: {
           used: Boolean(result?.metadata?.grounding_used),
           query: result?.metadata?.grounding_query || '',
           sources: Array.isArray(result?.metadata?.grounding_sources) ? result.metadata.grounding_sources : [],
-          confidence: typeof result?.metadata?.clarification_confidence === 'number' ? result.metadata.clarification_confidence : null,
+          blockedSources: Array.isArray(result?.metadata?.grounding_blocked_sources)
+            ? result.metadata.grounding_blocked_sources
+            : [],
+          qualityScore: typeof result?.metadata?.grounding_quality_score === 'number'
+            ? result.metadata.grounding_quality_score
+            : null,
+          confidence: typeof result?.metadata?.grounding_confidence === 'number'
+            ? result.metadata.grounding_confidence
+            : null,
+          uniqueDomains: typeof result?.metadata?.grounding_unique_domains === 'number'
+            ? result.metadata.grounding_unique_domains
+            : 0,
+          minimumDomainsMet: Boolean(result?.metadata?.grounding_min_domains_met),
+          sourceDetails: Array.isArray(result?.metadata?.grounding_source_details)
+            ? result.metadata.grounding_source_details
+            : [],
+          clarificationConfidence: typeof result?.metadata?.clarification_confidence === 'number'
+            ? result.metadata.clarification_confidence
+            : null,
         },
         requestId // meaningful only if we track this intermediate state
       });
@@ -2366,8 +2783,32 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         type: 'preview',
         content: result.content,
         refinedPrompt: result?.metadata?.enhanced_prompt || '',
+        researchNote: result?.metadata?.research_note || '',
         useCase: result?.metadata?.use_case || 'other',
         intentFamily: result?.metadata?.intent_family || 'general',
+        researchMode: result?.metadata?.research_mode || 'standard',
+        voiceStyle: result?.metadata?.voice_style || 'natural',
+        grounding: {
+          used: Boolean(result?.metadata?.grounding_used),
+          query: result?.metadata?.grounding_query || '',
+          sources: Array.isArray(result?.metadata?.grounding_sources) ? result.metadata.grounding_sources : [],
+          blockedSources: Array.isArray(result?.metadata?.grounding_blocked_sources)
+            ? result.metadata.grounding_blocked_sources
+            : [],
+          qualityScore: typeof result?.metadata?.grounding_quality_score === 'number'
+            ? result.metadata.grounding_quality_score
+            : null,
+          confidence: typeof result?.metadata?.grounding_confidence === 'number'
+            ? result.metadata.grounding_confidence
+            : null,
+          uniqueDomains: typeof result?.metadata?.grounding_unique_domains === 'number'
+            ? result.metadata.grounding_unique_domains
+            : 0,
+          minimumDomainsMet: Boolean(result?.metadata?.grounding_min_domains_met),
+          sourceDetails: Array.isArray(result?.metadata?.grounding_source_details)
+            ? result.metadata.grounding_source_details
+            : [],
+        },
       });
       return;
     }
@@ -2438,6 +2879,8 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
           creditsCost: estimatedCredits,
           useCase: result?.metadata?.use_case || 'other',
           intentFamily: result?.metadata?.intent_family || 'general',
+          researchMode: result?.metadata?.research_mode || 'standard',
+          voiceStyle: result?.metadata?.voice_style || 'natural',
         });
         return;
       }

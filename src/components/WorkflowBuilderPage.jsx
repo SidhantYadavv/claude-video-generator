@@ -37,7 +37,7 @@ const defaultGraphTemplate = {
                 promptTemplate: '{{nodes.prompt.text}}',
                 durationSeconds: 4,
                 ratio: '16:9',
-                resolution: '720p',
+                resolution: '1080p',
                 intentHint: 'auto',
             },
         },

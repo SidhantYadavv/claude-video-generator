@@ -44,7 +44,7 @@ export const generateVideo = async ({
     promptEnhancement,
     watermark,
     skillIds,
-    customSkillPrompt,
+    voiceStyle,
     referenceImageUri,
     referenceImageMimeType,
     getToken,
@@ -77,9 +77,9 @@ export const generateVideo = async ({
                 promptEnhancement,
                 watermark,
                 skillIds,
-                customSkillPrompt,
-                referenceImageUri,
-                referenceImageMimeType,
+                voiceStyle,
+                referenceImageUri: String(referenceImageUri || ''),
+                referenceImageMimeType: String(referenceImageMimeType || ''),
             }),
         });
 
@@ -185,6 +185,32 @@ export const uploadReferenceImage = async ({ dataUrl, fileName, mimeType, getTok
     if (!response.ok) {
         const errorText = await response.text();
         throw new Error(errorText || 'Failed to upload image');
+    }
+    return response.json();
+};
+
+export const generateFirstFrame = async ({ prompt, userResponse, previousPlan, ratio, templateVariant, getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+    const response = await fetch(`${apiBase}/api/generate-first-frame`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+            prompt,
+            userResponse,
+            previousPlan,
+            ratio,
+            templateVariant,
+        }),
+    });
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to generate first frame');
     }
     return response.json();
 };

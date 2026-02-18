@@ -5,7 +5,7 @@ const Sidebar = ({ onGenerate, isGenerating }) => {
     const [model, setModel] = useState('Veo 3.1');
     const [ratio, setRatio] = useState('16:9');
     const [duration, setDuration] = useState('4s');
-    const [resolution, setResolution] = useState('720p');
+    const [resolution, setResolution] = useState('1080p');
     const [promptEnhancement, setPromptEnhancement] = useState(false);
     const [watermark, setWatermark] = useState(true);
 

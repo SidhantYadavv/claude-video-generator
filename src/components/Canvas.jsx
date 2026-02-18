@@ -121,6 +121,30 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                     // 1. AGENT PLAN (Text)
                     if (msg.type === 'agent_plan') {
                         const parsed = parseAgentPlanSections(msg.text);
+                        const grounding = msg?.grounding && typeof msg.grounding === 'object' ? msg.grounding : null;
+                        const groundingSources = Array.isArray(grounding?.sources)
+                            ? grounding.sources.filter((item) => typeof item === 'string' && item.trim())
+                            : [];
+                        const blockedSources = Array.isArray(grounding?.blockedSources)
+                            ? grounding.blockedSources.filter((item) => typeof item === 'string' && item.trim())
+                            : [];
+                        const sourceDetails = Array.isArray(grounding?.sourceDetails) ? grounding.sourceDetails : [];
+                        const sourceDetailMap = new Map(
+                            sourceDetails
+                                .filter((item) => item && typeof item.url === 'string')
+                                .map((item) => [item.url, item])
+                        );
+                        const groundedUsed = Boolean(grounding?.used);
+                        const qualityScore = Number.isFinite(Number(grounding?.qualityScore))
+                            ? Math.max(0, Math.min(100, Math.round(Number(grounding.qualityScore))))
+                            : null;
+                        const confidenceScore = Number.isFinite(Number(grounding?.confidence))
+                            ? Math.max(0, Math.min(1, Number(grounding.confidence)))
+                            : null;
+                        const uniqueDomains = Number.isFinite(Number(grounding?.uniqueDomains))
+                            ? Math.max(0, Number(grounding.uniqueDomains))
+                            : 0;
+                        const minimumDomainsMet = Boolean(grounding?.minimumDomainsMet);
                         return (
                             <div key={msg.id} className="group animate-in fade-in slide-in-from-bottom-8 duration-700 ease-out flex w-full justify-start">
                                 <div className="max-w-3xl bg-gray-900/80 border border-gray-700/50 backdrop-blur-md rounded-2xl p-6 shadow-xl">
@@ -149,6 +173,26 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                 {msg.intentFamily && (
                                                     <span className="rounded-full border border-indigo-300/30 bg-indigo-500/10 px-2.5 py-1 text-[10px] uppercase tracking-wide text-indigo-100">
                                                         {String(msg.intentFamily)}
+                                                    </span>
+                                                )}
+                                                <span
+                                                    className={`rounded-full border px-2.5 py-1 text-[10px] uppercase tracking-wide ${
+                                                        groundedUsed
+                                                            ? 'border-emerald-300/35 bg-emerald-500/10 text-emerald-100'
+                                                            : 'border-gray-500/35 bg-gray-600/10 text-gray-300'
+                                                    }`}
+                                                    title={groundedUsed ? 'Grounded search passed quality gate' : 'Grounded search missing quality/domain gate'}
+                                                >
+                                                    Grounded: {groundedUsed ? 'Yes' : 'No'}
+                                                </span>
+                                                {qualityScore != null && (
+                                                    <span className="rounded-full border border-cyan-300/30 bg-cyan-500/10 px-2.5 py-1 text-[10px] uppercase tracking-wide text-cyan-100">
+                                                        Quality: {qualityScore}
+                                                    </span>
+                                                )}
+                                                {confidenceScore != null && (
+                                                    <span className="rounded-full border border-violet-300/30 bg-violet-500/10 px-2.5 py-1 text-[10px] uppercase tracking-wide text-violet-100">
+                                                        Confidence: {Math.round(confidenceScore * 100)}%
                                                     </span>
                                                 )}
                                             </div>
@@ -180,6 +224,69 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                             <div className="rounded-xl border border-violet-400/20 bg-violet-950/25 p-4">
                                                 <p className="text-[11px] uppercase tracking-wider text-violet-300/90 font-semibold mb-1.5">Research</p>
                                                 <p className="text-violet-100 text-sm leading-6">{parsed.research}</p>
+                                            </div>
+                                        )}
+                                        {(grounding?.used || groundingSources.length > 0 || blockedSources.length > 0) && (
+                                            <div className="rounded-xl border border-cyan-400/20 bg-cyan-950/20 p-4">
+                                                <p className="text-[11px] uppercase tracking-wider text-cyan-300/90 font-semibold mb-2">Grounded Sources</p>
+                                                {grounding?.query && (
+                                                    <p className="text-cyan-100/90 text-xs mb-2">
+                                                        Query: {grounding.query}
+                                                    </p>
+                                                )}
+                                                <div className="flex flex-wrap gap-1.5 mb-2">
+                                                    <span className={`rounded-full border px-2 py-0.5 text-[10px] ${minimumDomainsMet ? 'border-emerald-300/35 bg-emerald-500/10 text-emerald-100' : 'border-amber-300/35 bg-amber-500/10 text-amber-100'}`}>
+                                                        trusted domains: {uniqueDomains}
+                                                    </span>
+                                                    {qualityScore != null && (
+                                                        <span className="rounded-full border border-cyan-300/35 bg-cyan-500/10 px-2 py-0.5 text-[10px] text-cyan-100">
+                                                            quality: {qualityScore}
+                                                        </span>
+                                                    )}
+                                                    {confidenceScore != null && (
+                                                        <span className="rounded-full border border-violet-300/35 bg-violet-500/10 px-2 py-0.5 text-[10px] text-violet-100">
+                                                            confidence: {Math.round(confidenceScore * 100)}%
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <ul className="list-disc pl-5 space-y-1.5">
+                                                    {groundingSources.map((source, sourceIndex) => (
+                                                        <li key={`${msg.id}-src-${sourceIndex}`} className="text-cyan-100 text-xs leading-5 break-all">
+                                                            <span className="mr-2 inline-block rounded border border-cyan-300/30 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] text-cyan-100">
+                                                                {(() => {
+                                                                    const detail = sourceDetailMap.get(source);
+                                                                    if (!detail) return 'score n/a';
+                                                                    const score = Number.isFinite(Number(detail.quality_score))
+                                                                        ? Math.round(Number(detail.quality_score) * 100)
+                                                                        : null;
+                                                                    return score == null
+                                                                        ? `${detail.trust || 'unknown'}`
+                                                                        : `${detail.trust || 'unknown'} ${score}`;
+                                                                })()}
+                                                            </span>
+                                                            <a
+                                                                href={source}
+                                                                target="_blank"
+                                                                rel="noreferrer"
+                                                                className="underline decoration-cyan-400/60 hover:text-cyan-200"
+                                                            >
+                                                                {source}
+                                                            </a>
+                                                        </li>
+                                                    ))}
+                                                </ul>
+                                                {blockedSources.length > 0 && (
+                                                    <div className="mt-3 rounded-lg border border-amber-300/25 bg-amber-950/25 p-2.5">
+                                                        <p className="text-[10px] uppercase tracking-wide text-amber-200 mb-1">Blocked Low-Trust Sources</p>
+                                                        <ul className="list-disc pl-4 space-y-1">
+                                                            {blockedSources.map((source, sourceIndex) => (
+                                                                <li key={`${msg.id}-blocked-src-${sourceIndex}`} className="text-[11px] text-amber-100 break-all">
+                                                                    {source}
+                                                                </li>
+                                                            ))}
+                                                        </ul>
+                                                    </div>
+                                                )}
                                             </div>
                                         )}
                                         {Array.isArray(msg.missingFields) && msg.missingFields.length > 0 && (
@@ -302,200 +409,202 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                             : 'max-w-3xl';
                     return (
                         <div key={msg.id} className="group animate-in fade-in slide-in-from-bottom-8 duration-700 ease-out">
-                            {/* Prompt Header */}
-                            <div className="flex items-start gap-3 mb-4">
-                                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center flex-shrink-0 shadow-lg text-sm">
-                                    ✨
-                                </div>
-                                <div className="flex-1">
-                                    <div className="flex items-center gap-2 mb-0.5">
-                                        <span className="font-bold text-gray-300 text-sm">You</span>
-                                        <span className="text-[10px] text-gray-500">{msg.timestamp}</span>
-                                        {msg.isPinned && <span className="text-[10px] text-yellow-300">Pinned</span>}
+                            <div className={`mx-auto w-full ${mediaWidthClass}`}>
+                                {/* Prompt Header */}
+                                <div className="flex items-start gap-3 mb-4">
+                                    <div className="w-8 h-8 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center flex-shrink-0 shadow-lg text-sm">
+                                        ✨
                                     </div>
-                                    <p className="text-white text-lg font-medium leading-relaxed">
-                                        {msg.displayName || headerPrompt}
-                                    </p>
-                                </div>
-                            </div>
-
-                            {generationTimeline.length > 0 && (
-                                <div className="mx-11 mt-2 max-w-2xl rounded-xl border border-white/10 bg-black/20 px-4 py-3">
-                                    <p className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold mb-2">Generation Timeline</p>
-                                    <div className="space-y-1.5">
-                                        {generationTimeline.map((step) => (
-                                            <div key={step.id} className="flex items-center justify-between gap-4 text-xs">
-                                                <span className={`${step.state === 'error' ? 'text-red-300' : step.state === 'success' ? 'text-emerald-300' : 'text-gray-200'}`}>
-                                                    {step.label}
-                                                </span>
-                                                <span className="text-gray-500">{step.timestamp}</span>
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
-
-                            {Array.isArray(msg.shots) && msg.shots.length > 0 && (
-                                <div className="mx-11 mt-2 max-w-2xl rounded-xl border border-white/10 bg-black/20 px-4 py-3">
-                                    <div className="flex items-center justify-between mb-2">
-                                        <p className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold">Batch Queue</p>
-                                        <p className="text-[11px] text-gray-400">
-                                            {msg.batchProgress?.completed || 0}/{msg.batchProgress?.total || msg.shots.length} complete
+                                    <div className="flex-1">
+                                        <div className="flex items-center gap-2 mb-0.5">
+                                            <span className="font-bold text-gray-300 text-sm">You</span>
+                                            <span className="text-[10px] text-gray-500">{msg.timestamp}</span>
+                                            {msg.isPinned && <span className="text-[10px] text-yellow-300">Pinned</span>}
+                                        </div>
+                                        <p className="text-white text-lg font-medium leading-relaxed">
+                                            {msg.displayName || headerPrompt}
                                         </p>
                                     </div>
-                                    <div className="space-y-2">
-                                        {msg.shots.map((shot) => (
-                                            <div key={`${msg.id}-shot-${shot.index}`} className="rounded-lg border border-white/10 bg-black/25 px-3 py-2">
-                                                <div className="flex items-center justify-between gap-3">
-                                                    <p className="text-xs text-gray-200">Shot {shot.index} • {shot.durationSeconds}s • {shot.status}</p>
-                                                    <button
-                                                        onClick={() => onRegenerateShot && onRegenerateShot({ messageId: msg.id, shotIndex: shot.index })}
-                                                        className="rounded-full border border-indigo-300/40 px-2.5 py-1 text-[10px] text-indigo-200 hover:bg-indigo-900/30"
-                                                    >
-                                                        Regenerate Shot
-                                                    </button>
+                                </div>
+
+                                {generationTimeline.length > 0 && (
+                                    <div className="mt-2 w-full rounded-xl border border-white/10 bg-black/20 px-4 py-3">
+                                        <p className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold mb-2">Generation Timeline</p>
+                                        <div className="space-y-1.5">
+                                            {generationTimeline.map((step) => (
+                                                <div key={step.id} className="flex items-center justify-between gap-4 text-xs">
+                                                    <span className={`${step.state === 'error' ? 'text-red-300' : step.state === 'success' ? 'text-emerald-300' : 'text-gray-200'}`}>
+                                                        {step.label}
+                                                    </span>
+                                                    <span className="text-gray-500">{step.timestamp}</span>
                                                 </div>
-                                                {shot.error && <p className="mt-1 text-[11px] text-red-300">{shot.error}</p>}
-                                            </div>
-                                        ))}
+                                            ))}
+                                        </div>
                                     </div>
-                                </div>
-                            )}
+                                )}
 
-                            {/* Video / Loading State Container */}
-                            {showMediaFrame && (
-                                <div className={`relative w-full ${mediaWidthClass} ${aspectClass} bg-black rounded-xl overflow-hidden shadow-2xl border border-gray-800/50 group-hover:border-indigo-500/30 transition-all duration-500 mx-auto`}>
-                                    {/* Background Glow */}
-                                    <div className="absolute -inset-1 bg-gradient-to-r from-blue-600 to-purple-600 opacity-0 blur-xl group-hover:opacity-10 transition-opacity duration-1000"></div>
-
-                                    {msg.isGenerating ? (
-                                        <div className="absolute inset-0 flex flex-col items-center justify-center bg-brand-panel/40 backdrop-blur-sm z-10">
-                                            <div className="relative w-12 h-12 mb-3">
-                                                <div className="absolute inset-0 rounded-full border-2 border-white/5 border-t-indigo-500 animate-spin"></div>
-                                                <div className="absolute inset-2 rounded-full border-2 border-white/5 border-b-purple-500 animate-spin-slow"></div>
-                                            </div>
-                                            <div className="flex flex-col items-center gap-1">
-                                                <span className="text-[10px] font-medium tracking-widest uppercase opacity-40">Synthesizing</span>
-                                                <span className="text-[11px] text-gray-200">{msg.statusText || 'Working on your video...'}</span>
-                                            </div>
-                                            {msg.refinedPrompt && (
-                                                <div className="mt-3 mx-5 p-3 rounded-lg border border-white/10 bg-black/35 max-w-2xl">
-                                                    <p className="text-[10px] uppercase tracking-wide text-gray-300 mb-1">Generating From Refined Prompt</p>
-                                                    <p className="text-[11px] text-gray-200 leading-5 max-h-24 overflow-hidden">
-                                                        {msg.refinedPrompt}
-                                                    </p>
+                                {Array.isArray(msg.shots) && msg.shots.length > 0 && (
+                                    <div className="mt-2 w-full rounded-xl border border-white/10 bg-black/20 px-4 py-3">
+                                        <div className="flex items-center justify-between mb-2">
+                                            <p className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold">Batch Queue</p>
+                                            <p className="text-[11px] text-gray-400">
+                                                {msg.batchProgress?.completed || 0}/{msg.batchProgress?.total || msg.shots.length} complete
+                                            </p>
+                                        </div>
+                                        <div className="space-y-2">
+                                            {msg.shots.map((shot) => (
+                                                <div key={`${msg.id}-shot-${shot.index}`} className="rounded-lg border border-white/10 bg-black/25 px-3 py-2">
+                                                    <div className="flex items-center justify-between gap-3">
+                                                        <p className="text-xs text-gray-200">Shot {shot.index} • {shot.durationSeconds}s • {shot.status}</p>
+                                                        <button
+                                                            onClick={() => onRegenerateShot && onRegenerateShot({ messageId: msg.id, shotIndex: shot.index })}
+                                                            className="rounded-full border border-indigo-300/40 px-2.5 py-1 text-[10px] text-indigo-200 hover:bg-indigo-900/30"
+                                                        >
+                                                            Regenerate Shot
+                                                        </button>
+                                                    </div>
+                                                    {shot.error && <p className="mt-1 text-[11px] text-red-300">{shot.error}</p>}
                                                 </div>
-                                            )}
+                                            ))}
                                         </div>
-                                    ) : msg.imageUrl ? (
-                                        <div className="relative w-full h-full group/image">
-                                            <img
-                                                src={msg.imageUrl}
-                                                alt={msg.prompt}
-                                                className="w-full h-full object-contain relative z-10 bg-black"
-                                            />
-                                        </div>
-                                    ) : msg.videoUrl ? (
-                                        <div className="relative w-full h-full group/video">
-                                            <video
-                                                src={msg.videoUrl}
-                                                controls
-                                                autoPlay={index === messages.length - 1} // Only autoplay if it's the last message
-                                                className="w-full h-full object-contain relative z-10 bg-black"
-                                            />
-                                            {/* Download Button */}
-                                            <button
-                                                onClick={async () => {
-                                                    try {
-                                                        const response = await fetch(msg.videoUrl);
-                                                        const blob = await response.blob();
-                                                        const url = window.URL.createObjectURL(blob);
-                                                        const a = document.createElement('a');
-                                                        a.href = url;
-                                                        a.download = `video-${msg.id}.mp4`;
-                                                        document.body.appendChild(a);
-                                                        a.click();
-                                                        document.body.removeChild(a);
-                                                        window.URL.revokeObjectURL(url);
-                                                    } catch (error) {
-                                                        console.error('Download failed:', error);
-                                                    }
-                                                }}
-                                                className="absolute top-4 right-4 z-30 bg-black/80 hover:bg-indigo-600 text-white p-2.5 rounded-lg backdrop-blur-md border border-white/10 hover:border-indigo-400 transition-all duration-300 opacity-0 group-hover/video:opacity-100 shadow-lg hover:shadow-indigo-500/50"
-                                                title="Download video"
-                                            >
-                                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
-                                                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" />
-                                                </svg>
-                                            </button>
-                                        </div>
-                                    ) : msg.error ? (
-                                        <div className="absolute inset-0 flex flex-col items-center justify-center bg-red-950/20 text-center p-6">
-                                            <div className="w-10 h-10 bg-red-500/20 rounded-full flex items-center justify-center text-red-500 mb-3 text-lg">⚠️</div>
-                                            <p className="text-red-400 text-sm font-medium">{msg.error}</p>
-                                        </div>
-                                    ) : null}
-                                </div>
-                            )}
-
-                            {msg.videoUrl && (
-                                <div className="mt-3 mx-auto max-w-3xl flex flex-wrap items-center justify-end gap-2">
-                                    <button onClick={() => onCreateVariant && onCreateVariant({ messageId: msg.id })} className="rounded-full border border-indigo-300/40 bg-indigo-900/30 px-3 py-1 text-xs text-indigo-100 hover:bg-indigo-800/40">Variant</button>
-                                    <button onClick={() => onVideoAction && onVideoAction({ action: 'save_template', messageId: msg.id })} className="rounded-full border border-emerald-300/40 bg-emerald-900/20 px-3 py-1 text-xs text-emerald-100 hover:bg-emerald-800/30">Save Template</button>
-                                    <button onClick={() => onVideoAction && onVideoAction({ action: 'rename', messageId: msg.id })} className="rounded-full border border-white/20 px-3 py-1 text-xs text-gray-100 hover:bg-white/10">Rename</button>
-                                    <button onClick={() => onVideoAction && onVideoAction({ action: 'move_to_end', messageId: msg.id })} className="rounded-full border border-white/20 px-3 py-1 text-xs text-gray-100 hover:bg-white/10">Move to Chat End</button>
-                                    <button onClick={() => onVideoAction && onVideoAction({ action: 'toggle_pin', messageId: msg.id })} className="rounded-full border border-white/20 px-3 py-1 text-xs text-gray-100 hover:bg-white/10">{msg.isPinned ? 'Unpin' : 'Pin'}</button>
-                                    <button onClick={() => onVideoAction && onVideoAction({ action: 'delete', messageId: msg.id })} className="rounded-full border border-red-300/40 bg-red-900/20 px-3 py-1 text-xs text-red-100 hover:bg-red-800/30">Delete</button>
-                                </div>
-                            )}
-
-                            {msg.error && (
-                                <div className="mt-3 mx-auto max-w-3xl rounded-xl border border-red-400/25 bg-red-950/25 p-4">
-                                    <p className="text-[10px] uppercase tracking-wider text-red-200 font-semibold mb-1">Diagnostics</p>
-                                    <p className="text-sm text-red-100 mb-1">{msg.error}</p>
-                                    <p className="text-xs text-red-200/90">
-                                        Category: {(msg.errorDetails?.category || 'unknown').toUpperCase()}
-                                        {msg.errorDetails?.statusCode ? ` • HTTP ${msg.errorDetails.statusCode}` : ''}
-                                        {msg.errorDetails?.retryable ? ' • Retryable' : ' • Needs fix'}
-                                    </p>
-                                    <p className="text-xs text-red-100/80 mt-2">
-                                        {errorCategoryHelp[msg.errorDetails?.category || 'unknown']}
-                                    </p>
-                                </div>
-                            )}
-
-                            {comparisonPair.length === 2 && (
-                                <div className="mt-4 mx-auto max-w-3xl rounded-xl border border-indigo-400/25 bg-indigo-950/25 p-4">
-                                    <p className="text-[10px] uppercase tracking-wider text-indigo-200 font-semibold mb-3">Variant Comparison</p>
-                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                        {comparisonPair.map((variant, variantIndex) => (
-                                            <div key={`${variant.id}-compare`} className="rounded-lg border border-white/10 bg-black/30 p-2">
-                                                <p className="text-[10px] text-gray-400 mb-2">{variantIndex === 0 ? 'Previous' : 'Latest'}</p>
-                                                <video src={variant.videoUrl} controls className="w-full rounded-md bg-black" />
-                                            </div>
-                                        ))}
                                     </div>
-                                </div>
-                            )}
+                                )}
 
-                            {msg.videoUrl && msg.requestId && onRateVideo && (
-                                <div className="mt-3 mx-auto max-w-3xl flex items-center justify-end gap-2">
-                                    <span className="text-[11px] text-gray-400">Rate this video:</span>
-                                    {[1, 2, 3, 4, 5].map((star) => {
-                                        const active = Number(msg.rating || 0) >= star;
-                                        return (
-                                            <button
-                                                key={`${msg.id}-star-${star}`}
-                                                onClick={() => onRateVideo({ requestId: msg.requestId, rating: star })}
-                                                className={`text-lg leading-none transition-colors ${active ? 'text-yellow-400' : 'text-gray-500 hover:text-yellow-300'}`}
-                                                aria-label={`Rate ${star} star${star > 1 ? 's' : ''}`}
-                                            >
-                                                ★
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                            )}
+                                {/* Video / Loading State Container */}
+                                {showMediaFrame && (
+                                    <div className={`relative w-full ${aspectClass} bg-black rounded-xl overflow-hidden shadow-2xl border border-gray-800/50 group-hover:border-indigo-500/30 transition-all duration-500`}>
+                                        {/* Background Glow */}
+                                        <div className="absolute -inset-1 bg-gradient-to-r from-blue-600 to-purple-600 opacity-0 blur-xl group-hover:opacity-10 transition-opacity duration-1000"></div>
+
+                                        {msg.isGenerating ? (
+                                            <div className="absolute inset-0 flex flex-col items-center justify-center bg-brand-panel/40 backdrop-blur-sm z-10">
+                                                <div className="relative w-12 h-12 mb-3">
+                                                    <div className="absolute inset-0 rounded-full border-2 border-white/5 border-t-indigo-500 animate-spin"></div>
+                                                    <div className="absolute inset-2 rounded-full border-2 border-white/5 border-b-purple-500 animate-spin-slow"></div>
+                                                </div>
+                                                <div className="flex flex-col items-center gap-1">
+                                                    <span className="text-[10px] font-medium tracking-widest uppercase opacity-40">Synthesizing</span>
+                                                    <span className="text-[11px] text-gray-200">{msg.statusText || 'Working on your video...'}</span>
+                                                </div>
+                                                {msg.refinedPrompt && (
+                                                    <div className="mt-3 mx-5 p-3 rounded-lg border border-white/10 bg-black/35 max-w-2xl">
+                                                        <p className="text-[10px] uppercase tracking-wide text-gray-300 mb-1">Generating From Refined Prompt</p>
+                                                        <p className="text-[11px] text-gray-200 leading-5 max-h-24 overflow-hidden">
+                                                            {msg.refinedPrompt}
+                                                        </p>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        ) : msg.imageUrl ? (
+                                            <div className="relative w-full h-full group/image">
+                                                <img
+                                                    src={msg.imageUrl}
+                                                    alt={msg.prompt}
+                                                    className="w-full h-full object-contain relative z-10 bg-black"
+                                                />
+                                            </div>
+                                        ) : msg.videoUrl ? (
+                                            <div className="relative w-full h-full group/video">
+                                                <video
+                                                    src={msg.videoUrl}
+                                                    controls
+                                                    autoPlay={index === messages.length - 1} // Only autoplay if it's the last message
+                                                    className="w-full h-full object-contain relative z-10 bg-black"
+                                                />
+                                                {/* Download Button */}
+                                                <button
+                                                    onClick={async () => {
+                                                        try {
+                                                            const response = await fetch(msg.videoUrl);
+                                                            const blob = await response.blob();
+                                                            const url = window.URL.createObjectURL(blob);
+                                                            const a = document.createElement('a');
+                                                            a.href = url;
+                                                            a.download = `video-${msg.id}.mp4`;
+                                                            document.body.appendChild(a);
+                                                            a.click();
+                                                            document.body.removeChild(a);
+                                                            window.URL.revokeObjectURL(url);
+                                                        } catch (error) {
+                                                            console.error('Download failed:', error);
+                                                        }
+                                                    }}
+                                                    className="absolute top-4 right-4 z-30 bg-black/80 hover:bg-indigo-600 text-white p-2.5 rounded-lg backdrop-blur-md border border-white/10 hover:border-indigo-400 transition-all duration-300 opacity-0 group-hover/video:opacity-100 shadow-lg hover:shadow-indigo-500/50"
+                                                    title="Download video"
+                                                >
+                                                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
+                                                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" />
+                                                    </svg>
+                                                </button>
+                                            </div>
+                                        ) : msg.error ? (
+                                            <div className="absolute inset-0 flex flex-col items-center justify-center bg-red-950/20 text-center p-6">
+                                                <div className="w-10 h-10 bg-red-500/20 rounded-full flex items-center justify-center text-red-500 mb-3 text-lg">⚠️</div>
+                                                <p className="text-red-400 text-sm font-medium">{msg.error}</p>
+                                            </div>
+                                        ) : null}
+                                    </div>
+                                )}
+
+                                {msg.videoUrl && (
+                                    <div className="mt-3 w-full flex flex-wrap items-center justify-center gap-2">
+                                        <button onClick={() => onCreateVariant && onCreateVariant({ messageId: msg.id })} className="rounded-full border border-indigo-300/40 bg-indigo-900/30 px-3 py-1 text-xs text-indigo-100 hover:bg-indigo-800/40">Variant</button>
+                                        <button onClick={() => onVideoAction && onVideoAction({ action: 'save_template', messageId: msg.id })} className="rounded-full border border-emerald-300/40 bg-emerald-900/20 px-3 py-1 text-xs text-emerald-100 hover:bg-emerald-800/30">Save Template</button>
+                                        <button onClick={() => onVideoAction && onVideoAction({ action: 'rename', messageId: msg.id })} className="rounded-full border border-white/20 px-3 py-1 text-xs text-gray-100 hover:bg-white/10">Rename</button>
+                                        <button onClick={() => onVideoAction && onVideoAction({ action: 'move_to_end', messageId: msg.id })} className="rounded-full border border-white/20 px-3 py-1 text-xs text-gray-100 hover:bg-white/10">Move to Chat End</button>
+                                        <button onClick={() => onVideoAction && onVideoAction({ action: 'toggle_pin', messageId: msg.id })} className="rounded-full border border-white/20 px-3 py-1 text-xs text-gray-100 hover:bg-white/10">{msg.isPinned ? 'Unpin' : 'Pin'}</button>
+                                        <button onClick={() => onVideoAction && onVideoAction({ action: 'delete', messageId: msg.id })} className="rounded-full border border-red-300/40 bg-red-900/20 px-3 py-1 text-xs text-red-100 hover:bg-red-800/30">Delete</button>
+                                    </div>
+                                )}
+
+                                {msg.error && (
+                                    <div className="mt-3 w-full rounded-xl border border-red-400/25 bg-red-950/25 p-4">
+                                        <p className="text-[10px] uppercase tracking-wider text-red-200 font-semibold mb-1">Diagnostics</p>
+                                        <p className="text-sm text-red-100 mb-1">{msg.error}</p>
+                                        <p className="text-xs text-red-200/90">
+                                            Category: {(msg.errorDetails?.category || 'unknown').toUpperCase()}
+                                            {msg.errorDetails?.statusCode ? ` • HTTP ${msg.errorDetails.statusCode}` : ''}
+                                            {msg.errorDetails?.retryable ? ' • Retryable' : ' • Needs fix'}
+                                        </p>
+                                        <p className="text-xs text-red-100/80 mt-2">
+                                            {errorCategoryHelp[msg.errorDetails?.category || 'unknown']}
+                                        </p>
+                                    </div>
+                                )}
+
+                                {comparisonPair.length === 2 && (
+                                    <div className="mt-4 w-full rounded-xl border border-indigo-400/25 bg-indigo-950/25 p-4">
+                                        <p className="text-[10px] uppercase tracking-wider text-indigo-200 font-semibold mb-3">Variant Comparison</p>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                            {comparisonPair.map((variant, variantIndex) => (
+                                                <div key={`${variant.id}-compare`} className="rounded-lg border border-white/10 bg-black/30 p-2">
+                                                    <p className="text-[10px] text-gray-400 mb-2">{variantIndex === 0 ? 'Previous' : 'Latest'}</p>
+                                                    <video src={variant.videoUrl} controls className="w-full rounded-md bg-black" />
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+
+                                {msg.videoUrl && msg.requestId && onRateVideo && (
+                                    <div className="mt-3 w-full flex items-center justify-center gap-2">
+                                        <span className="text-[11px] text-gray-400">Rate this video:</span>
+                                        {[1, 2, 3, 4, 5].map((star) => {
+                                            const active = Number(msg.rating || 0) >= star;
+                                            return (
+                                                <button
+                                                    key={`${msg.id}-star-${star}`}
+                                                    onClick={() => onRateVideo({ requestId: msg.requestId, rating: star })}
+                                                    className={`text-lg leading-none transition-colors ${active ? 'text-yellow-400' : 'text-gray-500 hover:text-yellow-300'}`}
+                                                    aria-label={`Rate ${star} star${star > 1 ? 's' : ''}`}
+                                                >
+                                                    ★
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </div>
                         </div>
                     );
                 })}

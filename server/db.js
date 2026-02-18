@@ -272,6 +272,90 @@ export async function ensureSchema() {
 
       CREATE INDEX IF NOT EXISTS idx_shared_chats_owner_created
       ON shared_chats(owner_clerk_user_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS workflow_definitions (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        clerk_user_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        current_version_id UUID,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_workflow_definitions_user_created
+      ON workflow_definitions (clerk_user_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS workflow_versions (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        workflow_id UUID NOT NULL REFERENCES workflow_definitions(id) ON DELETE CASCADE,
+        version_number INTEGER NOT NULL,
+        graph_json JSONB NOT NULL,
+        is_published BOOLEAN NOT NULL DEFAULT false,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE(workflow_id, version_number)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_workflow_versions_workflow_created
+      ON workflow_versions (workflow_id, created_at DESC);
+
+      ALTER TABLE workflow_definitions
+      ADD COLUMN IF NOT EXISTS current_version_id UUID;
+
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1
+          FROM pg_constraint
+          WHERE conname = 'workflow_definitions_current_version_fk'
+        ) THEN
+          ALTER TABLE workflow_definitions
+          ADD CONSTRAINT workflow_definitions_current_version_fk
+          FOREIGN KEY (current_version_id)
+          REFERENCES workflow_versions(id)
+          ON DELETE SET NULL;
+        END IF;
+      END $$;
+
+      CREATE TABLE IF NOT EXISTS workflow_runs (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        workflow_id UUID NOT NULL REFERENCES workflow_definitions(id) ON DELETE CASCADE,
+        workflow_version_id UUID NOT NULL REFERENCES workflow_versions(id) ON DELETE CASCADE,
+        clerk_user_id TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        input_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        output_json JSONB,
+        error_summary TEXT,
+        started_at TIMESTAMPTZ,
+        finished_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_workflow_runs_user_created
+      ON workflow_runs (clerk_user_id, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_workflow_runs_workflow_created
+      ON workflow_runs (workflow_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS workflow_node_runs (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        workflow_run_id UUID NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+        node_id TEXT NOT NULL,
+        node_type TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        attempt INTEGER NOT NULL DEFAULT 1,
+        input_json JSONB,
+        output_json JSONB,
+        error_json JSONB,
+        started_at TIMESTAMPTZ,
+        finished_at TIMESTAMPTZ,
+        duration_ms INTEGER,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_workflow_node_runs_run_created
+      ON workflow_node_runs (workflow_run_id, created_at ASC);
     `);
 
     await pool.query(
@@ -1988,4 +2072,562 @@ export async function upsertStripeSubscription({
   }
 
   return { ok: true, subscriptionId, planCode: plan.code, status: internalStatus };
+}
+
+const normalizeJsonValue = (value, fallback = {}) => {
+  if (value == null) return fallback;
+  if (typeof value === 'object') return value;
+  try {
+    return JSON.parse(String(value));
+  } catch {
+    return fallback;
+  }
+};
+
+export async function createWorkflowDefinition({
+  clerkUserId,
+  name,
+  description = '',
+  graphJson = {},
+}) {
+  const userId = String(clerkUserId || '').trim();
+  const workflowName = String(name || '').trim();
+  if (!userId || !workflowName) return null;
+
+  const createdWorkflow = await safeQuery(
+    `
+    INSERT INTO workflow_definitions (
+      clerk_user_id,
+      name,
+      description,
+      status
+    )
+    VALUES ($1, $2, $3, 'active')
+    RETURNING id, clerk_user_id, name, description, status, current_version_id, created_at, updated_at
+  `,
+    [userId, workflowName.slice(0, 160), String(description || '').slice(0, 1200) || null]
+  );
+  const workflow = createdWorkflow?.rows?.[0];
+  if (!workflow?.id) return null;
+
+  const createdVersion = await safeQuery(
+    `
+    INSERT INTO workflow_versions (
+      workflow_id,
+      version_number,
+      graph_json,
+      is_published
+    )
+    VALUES ($1::uuid, 1, $2::jsonb, true)
+    RETURNING id, workflow_id, version_number, graph_json, is_published, created_at
+  `,
+    [workflow.id, JSON.stringify(normalizeJsonValue(graphJson, {}))]
+  );
+  const version = createdVersion?.rows?.[0] || null;
+  if (version?.id) {
+    await safeQuery(
+      `
+      UPDATE workflow_definitions
+      SET
+        current_version_id = $2::uuid,
+        updated_at = NOW()
+      WHERE id = $1::uuid
+    `,
+      [workflow.id, version.id]
+    );
+  }
+
+  return {
+    workflow: {
+      ...workflow,
+      current_version_id: version?.id || workflow.current_version_id || null,
+    },
+    version,
+  };
+}
+
+export async function listWorkflowDefinitions({ clerkUserId, limit = 40 }) {
+  const userId = String(clerkUserId || '').trim();
+  if (!userId) return [];
+  const safeLimit = Math.max(1, Math.min(Number(limit) || 40, 120));
+  const result = await safeQuery(
+    `
+    SELECT
+      wd.id,
+      wd.name,
+      wd.description,
+      wd.status,
+      wd.current_version_id,
+      wd.created_at,
+      wd.updated_at,
+      wv.version_number AS current_version_number,
+      wv.created_at AS current_version_created_at
+    FROM workflow_definitions wd
+    LEFT JOIN workflow_versions wv ON wv.id = wd.current_version_id
+    WHERE wd.clerk_user_id = $1
+    ORDER BY wd.updated_at DESC, wd.created_at DESC
+    LIMIT $2
+  `,
+    [userId, safeLimit]
+  );
+  return result?.rows || [];
+}
+
+export async function getWorkflowDefinitionById({ clerkUserId, workflowId }) {
+  const userId = String(clerkUserId || '').trim();
+  const id = String(workflowId || '').trim();
+  if (!userId || !id) return null;
+  const definitionResult = await safeQuery(
+    `
+    SELECT
+      wd.id,
+      wd.clerk_user_id,
+      wd.name,
+      wd.description,
+      wd.status,
+      wd.current_version_id,
+      wd.created_at,
+      wd.updated_at,
+      wv.version_number AS current_version_number,
+      wv.graph_json AS current_graph_json,
+      wv.created_at AS current_version_created_at
+    FROM workflow_definitions wd
+    LEFT JOIN workflow_versions wv ON wv.id = wd.current_version_id
+    WHERE wd.id = $1::uuid
+      AND wd.clerk_user_id = $2
+    LIMIT 1
+  `,
+    [id, userId]
+  );
+  const definition = definitionResult?.rows?.[0];
+  if (!definition) return null;
+
+  const versionsResult = await safeQuery(
+    `
+    SELECT
+      id,
+      workflow_id,
+      version_number,
+      graph_json,
+      is_published,
+      created_at
+    FROM workflow_versions
+    WHERE workflow_id = $1::uuid
+    ORDER BY version_number DESC
+    LIMIT 40
+  `,
+    [id]
+  );
+
+  return {
+    ...definition,
+    versions: versionsResult?.rows || [],
+  };
+}
+
+export async function createWorkflowVersion({
+  clerkUserId,
+  workflowId,
+  graphJson = {},
+  publish = false,
+}) {
+  const userId = String(clerkUserId || '').trim();
+  const id = String(workflowId || '').trim();
+  if (!userId || !id) return null;
+
+  const ownership = await safeQuery(
+    `
+    SELECT id
+    FROM workflow_definitions
+    WHERE id = $1::uuid
+      AND clerk_user_id = $2
+    LIMIT 1
+  `,
+    [id, userId]
+  );
+  if (!(ownership?.rowCount > 0)) return null;
+
+  const maxVersionResult = await safeQuery(
+    `
+    SELECT COALESCE(MAX(version_number), 0) AS max_version
+    FROM workflow_versions
+    WHERE workflow_id = $1::uuid
+  `,
+    [id]
+  );
+  const nextVersion = Number(maxVersionResult?.rows?.[0]?.max_version || 0) + 1;
+  const createdVersion = await safeQuery(
+    `
+    INSERT INTO workflow_versions (
+      workflow_id,
+      version_number,
+      graph_json,
+      is_published
+    )
+    VALUES ($1::uuid, $2, $3::jsonb, $4)
+    RETURNING id, workflow_id, version_number, graph_json, is_published, created_at
+  `,
+    [id, nextVersion, JSON.stringify(normalizeJsonValue(graphJson, {})), Boolean(publish)]
+  );
+  const version = createdVersion?.rows?.[0];
+  if (!version?.id) return null;
+
+  if (publish) {
+    await safeQuery(
+      `
+      UPDATE workflow_versions
+      SET is_published = false
+      WHERE workflow_id = $1::uuid
+        AND id <> $2::uuid
+    `,
+      [id, version.id]
+    );
+    await safeQuery(
+      `
+      UPDATE workflow_definitions
+      SET
+        current_version_id = $2::uuid,
+        updated_at = NOW()
+      WHERE id = $1::uuid
+    `,
+      [id, version.id]
+    );
+  }
+
+  return version;
+}
+
+export async function publishWorkflowVersion({
+  clerkUserId,
+  workflowId,
+  versionId,
+}) {
+  const userId = String(clerkUserId || '').trim();
+  const wfId = String(workflowId || '').trim();
+  const vId = String(versionId || '').trim();
+  if (!userId || !wfId || !vId) return false;
+
+  const ownership = await safeQuery(
+    `
+    SELECT id
+    FROM workflow_definitions
+    WHERE id = $1::uuid
+      AND clerk_user_id = $2
+    LIMIT 1
+  `,
+    [wfId, userId]
+  );
+  if (!(ownership?.rowCount > 0)) return false;
+
+  const targetVersion = await safeQuery(
+    `
+    SELECT id
+    FROM workflow_versions
+    WHERE id = $1::uuid
+      AND workflow_id = $2::uuid
+    LIMIT 1
+  `,
+    [vId, wfId]
+  );
+  if (!(targetVersion?.rowCount > 0)) return false;
+
+  await safeQuery(
+    `
+    UPDATE workflow_versions
+    SET is_published = CASE WHEN id = $2::uuid THEN true ELSE false END
+    WHERE workflow_id = $1::uuid
+  `,
+    [wfId, vId]
+  );
+  await safeQuery(
+    `
+    UPDATE workflow_definitions
+    SET
+      current_version_id = $2::uuid,
+      updated_at = NOW()
+    WHERE id = $1::uuid
+  `,
+    [wfId, vId]
+  );
+  return true;
+}
+
+export async function createWorkflowRun({
+  clerkUserId,
+  workflowId,
+  workflowVersionId,
+  inputJson = {},
+  status = 'queued',
+}) {
+  const userId = String(clerkUserId || '').trim();
+  const wfId = String(workflowId || '').trim();
+  const versionId = String(workflowVersionId || '').trim();
+  if (!userId || !wfId || !versionId) return null;
+
+  const result = await safeQuery(
+    `
+    INSERT INTO workflow_runs (
+      workflow_id,
+      workflow_version_id,
+      clerk_user_id,
+      status,
+      input_json
+    )
+    VALUES ($1::uuid, $2::uuid, $3, $4, $5::jsonb)
+    RETURNING
+      id,
+      workflow_id,
+      workflow_version_id,
+      clerk_user_id,
+      status,
+      input_json,
+      output_json,
+      error_summary,
+      started_at,
+      finished_at,
+      created_at
+  `,
+    [wfId, versionId, userId, String(status || 'queued'), JSON.stringify(normalizeJsonValue(inputJson, {}))]
+  );
+  return result?.rows?.[0] || null;
+}
+
+export async function listWorkflowRuns({
+  clerkUserId,
+  workflowId,
+  limit = 40,
+}) {
+  const userId = String(clerkUserId || '').trim();
+  const wfId = String(workflowId || '').trim();
+  if (!userId || !wfId) return [];
+  const safeLimit = Math.max(1, Math.min(Number(limit) || 40, 200));
+  const result = await safeQuery(
+    `
+    SELECT
+      id,
+      workflow_id,
+      workflow_version_id,
+      clerk_user_id,
+      status,
+      input_json,
+      output_json,
+      error_summary,
+      started_at,
+      finished_at,
+      created_at
+    FROM workflow_runs
+    WHERE clerk_user_id = $1
+      AND workflow_id = $2::uuid
+    ORDER BY created_at DESC
+    LIMIT $3
+  `,
+    [userId, wfId, safeLimit]
+  );
+  return result?.rows || [];
+}
+
+export async function getWorkflowRunById({
+  clerkUserId,
+  runId,
+}) {
+  const userId = String(clerkUserId || '').trim();
+  const id = String(runId || '').trim();
+  if (!userId || !id) return null;
+  const runResult = await safeQuery(
+    `
+    SELECT
+      wr.id,
+      wr.workflow_id,
+      wr.workflow_version_id,
+      wr.clerk_user_id,
+      wr.status,
+      wr.input_json,
+      wr.output_json,
+      wr.error_summary,
+      wr.started_at,
+      wr.finished_at,
+      wr.created_at,
+      wd.name AS workflow_name,
+      wv.version_number,
+      wv.graph_json
+    FROM workflow_runs wr
+    JOIN workflow_definitions wd ON wd.id = wr.workflow_id
+    JOIN workflow_versions wv ON wv.id = wr.workflow_version_id
+    WHERE wr.id = $1::uuid
+      AND wr.clerk_user_id = $2
+    LIMIT 1
+  `,
+    [id, userId]
+  );
+  const run = runResult?.rows?.[0];
+  if (!run) return null;
+
+  const nodesResult = await safeQuery(
+    `
+    SELECT
+      id,
+      workflow_run_id,
+      node_id,
+      node_type,
+      status,
+      attempt,
+      input_json,
+      output_json,
+      error_json,
+      started_at,
+      finished_at,
+      duration_ms,
+      created_at
+    FROM workflow_node_runs
+    WHERE workflow_run_id = $1::uuid
+    ORDER BY created_at ASC
+  `,
+    [id]
+  );
+
+  return {
+    ...run,
+    node_runs: nodesResult?.rows || [],
+  };
+}
+
+export async function updateWorkflowRunState({
+  runId,
+  status,
+  outputJson,
+  errorSummary,
+  markStarted = false,
+  markFinished = false,
+}) {
+  const id = String(runId || '').trim();
+  if (!id) return false;
+  const updates = [];
+  const params = [id];
+  let index = 2;
+  if (status) {
+    updates.push(`status = $${index}`);
+    params.push(String(status));
+    index += 1;
+  }
+  if (outputJson !== undefined) {
+    updates.push(`output_json = $${index}::jsonb`);
+    params.push(JSON.stringify(normalizeJsonValue(outputJson, {})));
+    index += 1;
+  }
+  if (errorSummary !== undefined) {
+    updates.push(`error_summary = $${index}`);
+    params.push(errorSummary ? String(errorSummary).slice(0, 2000) : null);
+    index += 1;
+  }
+  if (markStarted) {
+    updates.push('started_at = COALESCE(started_at, NOW())');
+  }
+  if (markFinished) {
+    updates.push('finished_at = NOW()');
+  }
+  if (updates.length === 0) return true;
+  const result = await safeQuery(
+    `
+    UPDATE workflow_runs
+    SET ${updates.join(', ')}
+    WHERE id = $1::uuid
+  `,
+    params
+  );
+  return Boolean(result);
+}
+
+export async function createWorkflowNodeRun({
+  workflowRunId,
+  nodeId,
+  nodeType,
+  status = 'running',
+  attempt = 1,
+  inputJson = {},
+}) {
+  const runId = String(workflowRunId || '').trim();
+  const normalizedNodeId = String(nodeId || '').trim();
+  const normalizedNodeType = String(nodeType || '').trim();
+  if (!runId || !normalizedNodeId || !normalizedNodeType) return null;
+  const result = await safeQuery(
+    `
+    INSERT INTO workflow_node_runs (
+      workflow_run_id,
+      node_id,
+      node_type,
+      status,
+      attempt,
+      input_json,
+      started_at
+    )
+    VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, NOW())
+    RETURNING
+      id,
+      workflow_run_id,
+      node_id,
+      node_type,
+      status,
+      attempt,
+      input_json,
+      output_json,
+      error_json,
+      started_at,
+      finished_at,
+      duration_ms,
+      created_at
+  `,
+    [
+      runId,
+      normalizedNodeId,
+      normalizedNodeType,
+      String(status || 'running'),
+      Math.max(1, Number(attempt || 1)),
+      JSON.stringify(normalizeJsonValue(inputJson, {})),
+    ]
+  );
+  return result?.rows?.[0] || null;
+}
+
+export async function updateWorkflowNodeRun({
+  nodeRunId,
+  status,
+  outputJson,
+  errorJson,
+  markFinished = false,
+}) {
+  const id = String(nodeRunId || '').trim();
+  if (!id) return false;
+  const updates = [];
+  const params = [id];
+  let index = 2;
+
+  if (status) {
+    updates.push(`status = $${index}`);
+    params.push(String(status));
+    index += 1;
+  }
+  if (outputJson !== undefined) {
+    updates.push(`output_json = $${index}::jsonb`);
+    params.push(JSON.stringify(normalizeJsonValue(outputJson, {})));
+    index += 1;
+  }
+  if (errorJson !== undefined) {
+    updates.push(`error_json = $${index}::jsonb`);
+    params.push(JSON.stringify(normalizeJsonValue(errorJson, {})));
+    index += 1;
+  }
+  if (markFinished) {
+    updates.push('finished_at = NOW()');
+    updates.push('duration_ms = GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - COALESCE(started_at, NOW()))) * 1000))::integer');
+  }
+  if (updates.length === 0) return true;
+  const result = await safeQuery(
+    `
+    UPDATE workflow_node_runs
+    SET ${updates.join(', ')}
+    WHERE id = $1::uuid
+  `,
+    params
+  );
+  return Boolean(result);
 }

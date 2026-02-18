@@ -358,3 +358,176 @@ export const stitchVideos = async ({ videoUris, transition = 'cut', getToken }) 
     }
     return response.json();
 };
+
+export const fetchWorkflows = async ({ getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+    const response = await fetch(`${apiBase}/api/workflows`, {
+        method: 'GET',
+        headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+    });
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to load workflows');
+    }
+    return response.json();
+};
+
+export const createWorkflow = async ({ name, description, graph, getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+    const response = await fetch(`${apiBase}/api/workflows`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ name, description, graph }),
+    });
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to create workflow');
+    }
+    return response.json();
+};
+
+export const fetchWorkflow = async ({ workflowId, getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+    const response = await fetch(`${apiBase}/api/workflows/${encodeURIComponent(workflowId)}`, {
+        method: 'GET',
+        headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+    });
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to load workflow');
+    }
+    return response.json();
+};
+
+export const createWorkflowVersion = async ({ workflowId, graph, publish, getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+    const response = await fetch(`${apiBase}/api/workflows/${encodeURIComponent(workflowId)}/versions`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ graph, publish }),
+    });
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to create workflow version');
+    }
+    return response.json();
+};
+
+export const publishWorkflow = async ({ workflowId, versionId, getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+    const response = await fetch(`${apiBase}/api/workflows/${encodeURIComponent(workflowId)}/publish`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ versionId }),
+    });
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to publish workflow version');
+    }
+    return response.json();
+};
+
+export const runWorkflow = async ({ workflowId, workflowVersionId, input, getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+    const response = await fetch(`${apiBase}/api/workflows/${encodeURIComponent(workflowId)}/runs`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ workflowVersionId, input }),
+    });
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to start workflow run');
+    }
+    return response.json();
+};
+
+export const fetchWorkflowRuns = async ({ workflowId, limit = 50, getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+    const response = await fetch(
+        `${apiBase}/api/workflows/${encodeURIComponent(workflowId)}/runs?limit=${encodeURIComponent(limit)}`,
+        {
+            method: 'GET',
+            headers: {
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+        },
+    );
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to load workflow runs');
+    }
+    return response.json();
+};
+
+export const fetchWorkflowRun = async ({ runId, getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+    const response = await fetch(`${apiBase}/api/workflow-runs/${encodeURIComponent(runId)}`, {
+        method: 'GET',
+        headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+    });
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to load workflow run');
+    }
+    return response.json();
+};
+
+export const retryWorkflowRun = async ({ runId, getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+    const response = await fetch(`${apiBase}/api/workflow-runs/${encodeURIComponent(runId)}/retry-failed`, {
+        method: 'POST',
+        headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+    });
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to retry workflow run');
+    }
+    return response.json();
+};

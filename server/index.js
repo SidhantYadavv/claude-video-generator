@@ -13,16 +13,24 @@ import Stripe from 'stripe';
 import {
   addAgentMemoryEntry,
   checkGenerateAllowed,
+  createWorkflowDefinition,
+  createWorkflowNodeRun,
+  createWorkflowRun,
+  createWorkflowVersion,
   createSharedChatSnapshot,
   createGenerateRequest,
   ensureSchema,
   getAgentMemoryForConversations,
   getConversationHistoryPage,
+  getWorkflowDefinitionById,
+  getWorkflowRunById,
   getPlanByCode,
   getPlanCatalog,
   getRecentAgentMemory,
   getSharedChatSnapshot,
   getSuccessfulVideoRequestsForConversations,
+  listWorkflowDefinitions,
+  listWorkflowRuns,
   getUserByClerkId,
   getUserByEmail,
   getUserByStripeCustomerId,
@@ -34,8 +42,11 @@ import {
   rateGenerateRequest,
   recordGenerationUsage,
   setUserStripeCustomerId,
+  updateWorkflowNodeRun,
+  updateWorkflowRunState,
   upsertStripeSubscription,
   upsertUser,
+  publishWorkflowVersion,
 } from './db.js';
 
 const app = express();
@@ -579,6 +590,584 @@ const enforceGeoBlockOnGenerate = (req, res, next) => {
   next();
 };
 
+const WORKFLOW_NODE_TYPES = new Set([
+  'input',
+  'value',
+  'template',
+  'wait',
+  'condition',
+  'merge',
+  'http_call',
+  'video_generate',
+  'video_stitch',
+]);
+
+const activeWorkflowRuns = new Map();
+
+const safeJsonObject = (value, fallback = {}) => {
+  if (value == null) return fallback;
+  if (typeof value === 'object') return value;
+  try {
+    return JSON.parse(String(value));
+  } catch {
+    return fallback;
+  }
+};
+
+const toErrorMessage = (error) => (error instanceof Error ? error.message : String(error || 'Unknown error'));
+
+const resolvePathValue = (source, pathValue) => {
+  const pathText = String(pathValue || '').trim();
+  if (!pathText) return undefined;
+  const parts = pathText.split('.').map((part) => part.trim()).filter(Boolean);
+  let current = source;
+  for (const part of parts) {
+    if (current == null || typeof current !== 'object') return undefined;
+    current = current[part];
+  }
+  return current;
+};
+
+const renderTemplateString = (template, context) =>
+  String(template || '').replace(/\{\{\s*([^}]+)\s*\}\}/g, (_match, rawPath) => {
+    const value = resolvePathValue(context, rawPath);
+    if (value == null) return '';
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+      return String(value);
+    }
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return '';
+    }
+  });
+
+const renderTemplateValue = (value, context) => {
+  if (typeof value === 'string') return renderTemplateString(value, context);
+  if (Array.isArray(value)) return value.map((item) => renderTemplateValue(item, context));
+  if (value && typeof value === 'object') {
+    const result = {};
+    for (const [key, child] of Object.entries(value)) {
+      result[key] = renderTemplateValue(child, context);
+    }
+    return result;
+  }
+  return value;
+};
+
+const normalizeWorkflowGraph = (graphJson = {}) => {
+  const raw = safeJsonObject(graphJson, {});
+  const nodeMap = new Map();
+  const nodes = [];
+  for (const candidate of Array.isArray(raw.nodes) ? raw.nodes : []) {
+    const id = String(candidate?.id || '').trim();
+    if (!id || nodeMap.has(id)) continue;
+    const type = String(candidate?.type || '').trim().toLowerCase();
+    if (!WORKFLOW_NODE_TYPES.has(type)) continue;
+    const normalizedNode = {
+      id,
+      type,
+      name: String(candidate?.name || id),
+      config: safeJsonObject(candidate?.config, {}),
+      position: safeJsonObject(candidate?.position, {}),
+    };
+    nodeMap.set(id, normalizedNode);
+    nodes.push(normalizedNode);
+  }
+
+  const edges = [];
+  const seenEdges = new Set();
+  for (const candidate of Array.isArray(raw.edges) ? raw.edges : []) {
+    const from = String(candidate?.from || candidate?.source || candidate?.from_node_id || '').trim();
+    const to = String(candidate?.to || candidate?.target || candidate?.to_node_id || '').trim();
+    if (!from || !to) continue;
+    if (!nodeMap.has(from) || !nodeMap.has(to)) continue;
+    const key = `${from}->${to}`;
+    if (seenEdges.has(key)) continue;
+    seenEdges.add(key);
+    edges.push({
+      id: String(candidate?.id || key),
+      from,
+      to,
+      fromPort: String(candidate?.fromPort || candidate?.from_port || candidate?.sourceHandle || '').trim() || null,
+      toPort: String(candidate?.toPort || candidate?.to_port || candidate?.targetHandle || '').trim() || null,
+    });
+  }
+
+  return {
+    nodes,
+    edges,
+    meta: safeJsonObject(raw.meta, {}),
+  };
+};
+
+const topologicallySortWorkflowGraph = ({ nodes = [], edges = [] }) => {
+  const indegree = new Map();
+  const adjacency = new Map();
+  for (const node of nodes) {
+    indegree.set(node.id, 0);
+    adjacency.set(node.id, []);
+  }
+  for (const edge of edges) {
+    indegree.set(edge.to, (indegree.get(edge.to) || 0) + 1);
+    adjacency.get(edge.from)?.push(edge.to);
+  }
+  const queue = [];
+  for (const node of nodes) {
+    if ((indegree.get(node.id) || 0) === 0) queue.push(node.id);
+  }
+  const ordered = [];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    ordered.push(current);
+    const targets = adjacency.get(current) || [];
+    for (const target of targets) {
+      const nextValue = (indegree.get(target) || 0) - 1;
+      indegree.set(target, nextValue);
+      if (nextValue === 0) queue.push(target);
+    }
+  }
+  if (ordered.length !== nodes.length) {
+    throw new Error('Workflow graph must be a DAG. Cycles are not supported.');
+  }
+  return ordered;
+};
+
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const extractVideoUris = (value, collector = []) => {
+  if (Array.isArray(value)) {
+    for (const item of value) extractVideoUris(item, collector);
+    return collector;
+  }
+  if (value && typeof value === 'object') {
+    for (const child of Object.values(value)) extractVideoUris(child, collector);
+    return collector;
+  }
+  if (typeof value === 'string' && value.startsWith('gs://')) {
+    collector.push(value);
+  }
+  return collector;
+};
+
+const uniqueValues = (items = []) => [...new Set(items.filter(Boolean))];
+
+const stitchVideoUrisInternal = async ({ videoUris = [], transition = 'cut', userId }) => {
+  const allowedTransitions = new Set(['cut', 'dissolve', 'fade']);
+  const selectedTransition = allowedTransitions.has(String(transition || '').toLowerCase())
+    ? String(transition || '').toLowerCase()
+    : 'cut';
+  const sanitizedVideoUris = uniqueValues(
+    (Array.isArray(videoUris) ? videoUris : [])
+      .map((item) => String(item || '').trim())
+      .filter((item) => item.startsWith('gs://'))
+  );
+  if (sanitizedVideoUris.length < 2) {
+    throw new Error('At least two gs:// video URIs are required for stitching.');
+  }
+
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'veo-stitch-'));
+  try {
+    const localFiles = [];
+    for (let i = 0; i < sanitizedVideoUris.length; i += 1) {
+      const parsed = parseGcsUri(sanitizedVideoUris[i]);
+      if (!parsed) continue;
+      const localPath = path.join(tempDir, `clip-${String(i + 1).padStart(2, '0')}.mp4`);
+      await storage.bucket(parsed.bucketName).file(parsed.objectPath).download({ destination: localPath });
+      localFiles.push(localPath);
+    }
+    if (localFiles.length < 2) {
+      throw new Error('Unable to resolve enough clips for stitching.');
+    }
+
+    const outputPath = path.join(tempDir, `stitched-${randomUUID()}.mp4`);
+    if (selectedTransition === 'cut') {
+      const concatListPath = path.join(tempDir, 'concat-list.txt');
+      const content = localFiles.map((filePath) => `file '${filePath.replace(/'/g, "'\\''")}'`).join('\n');
+      await fs.writeFile(concatListPath, content, 'utf8');
+      await runCommand('ffmpeg', [
+        '-y',
+        '-f',
+        'concat',
+        '-safe',
+        '0',
+        '-i',
+        concatListPath,
+        '-c',
+        'copy',
+        outputPath,
+      ]);
+    } else {
+      const durations = [];
+      for (const filePath of localFiles) {
+        durations.push(await ffprobeDuration(filePath));
+      }
+      const transitionFilter = buildTransitionFilter({
+        transition: selectedTransition,
+        clipCount: localFiles.length,
+        durations,
+      });
+      const args = ['-y'];
+      for (const filePath of localFiles) {
+        args.push('-i', filePath);
+      }
+      args.push(
+        '-filter_complex',
+        transitionFilter.filter,
+        '-map',
+        transitionFilter.outputLabel,
+        '-an',
+        '-c:v',
+        'libx264',
+        '-pix_fmt',
+        'yuv420p',
+        outputPath
+      );
+      await runCommand('ffmpeg', args);
+    }
+
+    const bucketName = parseBucketFromOutputUri();
+    if (!bucketName) {
+      throw new Error('Missing VERTEX_OUTPUT_GCS_URI bucket configuration');
+    }
+    const stitchedObjectPath = toStitchedObjectPath(userId || 'unknown');
+    const destination = storage.bucket(bucketName).file(stitchedObjectPath);
+    const stitchedBuffer = await fs.readFile(outputPath);
+    await destination.save(stitchedBuffer, {
+      contentType: 'video/mp4',
+      resumable: false,
+    });
+    return {
+      stitchedUri: `gs://${bucketName}/${stitchedObjectPath}`,
+      transition: selectedTransition,
+    };
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  }
+};
+
+const executeWorkflowNode = async ({
+  node,
+  runInput,
+  upstreamNodeIds,
+  upstreamOutputs,
+  nodeOutputs,
+  clerkUserId,
+}) => {
+  const context = {
+    input: runInput,
+    nodes: nodeOutputs,
+    upstream: upstreamOutputs,
+  };
+  const config = safeJsonObject(node.config, {});
+
+  if (node.type === 'input') {
+    return safeJsonObject(runInput, {});
+  }
+
+  if (node.type === 'value') {
+    return safeJsonObject(config.value, {});
+  }
+
+  if (node.type === 'template') {
+    const templateText = String(config.template || config.prompt || '').trim();
+    return {
+      text: renderTemplateString(templateText, context),
+    };
+  }
+
+  if (node.type === 'wait') {
+    const delayMs = Math.max(0, Math.min(Number(config.delayMs || config.ms || 400), 120000));
+    await sleepMs(delayMs);
+    return { waitedMs: delayMs };
+  }
+
+  if (node.type === 'condition') {
+    const operator = String(config.operator || 'not_empty').toLowerCase();
+    const leftPath = String(config.leftPath || config.path || '').trim();
+    const leftValue = leftPath ? resolvePathValue(context, leftPath) : renderTemplateValue(config.left, context);
+    const rightValue = renderTemplateValue(config.value, context);
+    let pass = false;
+    if (operator === 'eq') pass = leftValue === rightValue;
+    else if (operator === 'neq') pass = leftValue !== rightValue;
+    else if (operator === 'contains') pass = String(leftValue || '').includes(String(rightValue || ''));
+    else if (operator === 'gt') pass = Number(leftValue || 0) > Number(rightValue || 0);
+    else if (operator === 'lt') pass = Number(leftValue || 0) < Number(rightValue || 0);
+    else pass = Boolean(leftValue);
+    return {
+      pass,
+      operator,
+      leftValue,
+      rightValue,
+    };
+  }
+
+  if (node.type === 'merge') {
+    const upstreamList = upstreamNodeIds.map((id) => upstreamOutputs[id]).filter((item) => item != null);
+    const explicitUris = renderTemplateValue(config.videoUris || [], context);
+    const mergedUris = uniqueValues(
+      extractVideoUris(explicitUris, []).concat(
+        extractVideoUris(upstreamList, [])
+      )
+    );
+    return {
+      count: upstreamList.length,
+      items: upstreamList,
+      videoUris: mergedUris,
+    };
+  }
+
+  if (node.type === 'http_call') {
+    const url = renderTemplateString(config.url || '', context).trim();
+    if (!url) throw new Error('http_call node requires config.url');
+    const method = String(config.method || 'GET').toUpperCase();
+    const headers = safeJsonObject(renderTemplateValue(config.headers || {}, context), {});
+    const bodyValue = config.body == null ? null : renderTemplateValue(config.body, context);
+    const response = await fetch(url, {
+      method,
+      headers,
+      body: bodyValue == null ? undefined : (typeof bodyValue === 'string' ? bodyValue : JSON.stringify(bodyValue)),
+    });
+    const contentType = response.headers.get('content-type') || '';
+    const payload = contentType.includes('application/json') ? await response.json() : await response.text();
+    return {
+      ok: response.ok,
+      status: response.status,
+      payload,
+    };
+  }
+
+  if (node.type === 'video_generate') {
+    const promptTemplate = String(config.promptTemplate || config.prompt || '').trim();
+    const upstreamPrompt = upstreamNodeIds
+      .map((id) => upstreamOutputs[id])
+      .map((output) => String(output?.text || output?.prompt || '').trim())
+      .find(Boolean);
+    const promptText = renderTemplateString(promptTemplate || upstreamPrompt || '', context).trim();
+    if (!promptText) {
+      throw new Error(`video_generate node "${node.id}" requires promptTemplate or upstream text.`);
+    }
+    const { generateVideoFlow } = await import('./agent.js');
+    const flowResult = await generateVideoFlow.run({
+      prompt: promptText,
+      userResponse: 'Just generate',
+      previousPlan: 'Workflow execution',
+      refinedPrompt: promptText,
+      previewOnly: false,
+      intentHint: String(config.intentHint || 'auto'),
+      ratio: String(config.ratio || '16:9'),
+      durationSeconds: Number(config.durationSeconds || 4),
+      resolution: String(config.resolution || '720p'),
+      model: String(config.model || ''),
+      outputStorageUri: process.env.VERTEX_OUTPUT_GCS_URI,
+      projectId: process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT,
+      location: process.env.GCP_LOCATION || 'us-central1',
+      veoModelId: String(config.veoModelId || process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-fast-generate-001'),
+      skillContext: '',
+      memoryContext: '',
+    });
+    const result = flowResult?.output ?? flowResult?.result ?? flowResult;
+    if (!result || result.type !== 'video') {
+      throw new Error(`video_generate node "${node.id}" failed: ${JSON.stringify(result || {})}`);
+    }
+    if (!result.videoUri && !result.videoBytes) {
+      throw new Error(`video_generate node "${node.id}" returned no video output.`);
+    }
+    return {
+      prompt: promptText,
+      videoSourceUri: result.videoUri || null,
+      metadata: safeJsonObject(result.metadata, {}),
+      usedBytesFallback: Boolean(result.videoBytes && !result.videoUri),
+    };
+  }
+
+  if (node.type === 'video_stitch') {
+    const explicitUris = renderTemplateValue(config.videoUris || [], context);
+    const upstreamUris = extractVideoUris(upstreamNodeIds.map((id) => upstreamOutputs[id]), []);
+    const videoUris = uniqueValues(extractVideoUris(explicitUris, []).concat(upstreamUris));
+    if (videoUris.length === 1) {
+      return {
+        stitchedUri: videoUris[0],
+        transition: String(config.transition || 'cut'),
+        bypassed: true,
+      };
+    }
+    const stitched = await stitchVideoUrisInternal({
+      videoUris,
+      transition: String(config.transition || 'cut'),
+      userId: clerkUserId,
+    });
+    return stitched;
+  }
+
+  throw new Error(`Unsupported workflow node type: ${node.type}`);
+};
+
+const executeWorkflowRunInternal = async ({ runId, clerkUserId }) => {
+  const run = await getWorkflowRunById({ clerkUserId, runId });
+  if (!run) return;
+  try {
+    await updateWorkflowRunState({
+      runId,
+      status: 'running',
+      markStarted: true,
+    });
+
+    const graph = normalizeWorkflowGraph(run.graph_json);
+    if (!Array.isArray(graph.nodes) || graph.nodes.length === 0) {
+      throw new Error('Workflow version has no executable nodes.');
+    }
+
+    const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
+    const orderedNodeIds = topologicallySortWorkflowGraph(graph);
+    const nodeOutputs = {};
+    const runInput = safeJsonObject(run.input_json, {});
+
+    for (const nodeId of orderedNodeIds) {
+      const node = nodeById.get(nodeId);
+      const upstreamNodeIds = graph.edges.filter((edge) => edge.to === nodeId).map((edge) => edge.from);
+      const upstreamOutputs = {};
+      for (const upstreamId of upstreamNodeIds) {
+        if (nodeOutputs[upstreamId] !== undefined) {
+          upstreamOutputs[upstreamId] = nodeOutputs[upstreamId];
+        }
+      }
+      const nodeRun = await createWorkflowNodeRun({
+        workflowRunId: runId,
+        nodeId: node.id,
+        nodeType: node.type,
+        status: 'running',
+        inputJson: {
+          config: node.config || {},
+          upstreamNodeIds,
+          upstreamOutputs,
+        },
+      });
+      try {
+        const output = await executeWorkflowNode({
+          node,
+          runInput,
+          upstreamNodeIds,
+          upstreamOutputs,
+          nodeOutputs,
+          clerkUserId,
+        });
+        nodeOutputs[node.id] = output;
+        if (nodeRun?.id) {
+          await updateWorkflowNodeRun({
+            nodeRunId: nodeRun.id,
+            status: 'succeeded',
+            outputJson: output,
+            markFinished: true,
+          });
+        }
+      } catch (nodeError) {
+        if (nodeRun?.id) {
+          await updateWorkflowNodeRun({
+            nodeRunId: nodeRun.id,
+            status: 'failed',
+            errorJson: {
+              message: toErrorMessage(nodeError),
+              nodeId: node.id,
+            },
+            markFinished: true,
+          });
+        }
+        throw nodeError;
+      }
+    }
+
+    const outputNodeId = String(graph.meta?.outputNodeId || orderedNodeIds[orderedNodeIds.length - 1] || '').trim();
+    const finalOutput = outputNodeId ? nodeOutputs[outputNodeId] : null;
+    await updateWorkflowRunState({
+      runId,
+      status: 'succeeded',
+      outputJson: {
+        outputNodeId: outputNodeId || null,
+        finalOutput,
+        nodeOutputs,
+      },
+      markFinished: true,
+    });
+  } catch (error) {
+    await updateWorkflowRunState({
+      runId,
+      status: 'failed',
+      errorSummary: toErrorMessage(error),
+      markFinished: true,
+    });
+  }
+};
+
+const queueWorkflowRunExecution = ({ runId, clerkUserId }) => {
+  const key = `${clerkUserId}:${runId}`;
+  if (activeWorkflowRuns.has(key)) return;
+  const promise = executeWorkflowRunInternal({ runId, clerkUserId })
+    .catch((error) => {
+      console.error('Workflow execution failure:', error);
+    })
+    .finally(() => {
+      activeWorkflowRuns.delete(key);
+    });
+  activeWorkflowRuns.set(key, promise);
+};
+
+const buildDefaultWorkflowGraph = () => ({
+  nodes: [
+    {
+      id: 'input',
+      type: 'input',
+      name: 'Workflow Input',
+      config: {},
+    },
+    {
+      id: 'prompt',
+      type: 'template',
+      name: 'Prompt Template',
+      config: {
+        template: 'Create a short cinematic ad for {{input.topic}} with tone {{input.tone}}.',
+      },
+    },
+    {
+      id: 'clip',
+      type: 'video_generate',
+      name: 'Generate Clip',
+      config: {
+        promptTemplate: '{{nodes.prompt.text}}',
+        durationSeconds: 4,
+        ratio: '16:9',
+        resolution: '720p',
+        intentHint: 'auto',
+      },
+    },
+  ],
+  edges: [
+    { id: 'e-input-prompt', from: 'input', to: 'prompt' },
+    { id: 'e-prompt-clip', from: 'prompt', to: 'clip' },
+  ],
+  meta: {
+    outputNodeId: 'clip',
+  },
+});
+
+const resolveWorkflowVersionForRun = ({ workflow, requestedVersionId = '' }) => {
+  const versions = Array.isArray(workflow?.versions) ? workflow.versions : [];
+  if (!versions.length) return null;
+  const requested = String(requestedVersionId || '').trim();
+  if (requested) {
+    const matched = versions.find((version) => String(version.id) === requested);
+    if (matched) return matched;
+  }
+  const currentVersionId = String(workflow?.current_version_id || '').trim();
+  if (currentVersionId) {
+    const currentVersion = versions.find((version) => String(version.id) === currentVersionId);
+    if (currentVersion) return currentVersion;
+  }
+  const published = versions.find((version) => Boolean(version.is_published));
+  if (published) return published;
+  return versions[0] || null;
+};
+
 app.get('/api/video-file', requireApiAuth, async (req, res) => {
   try {
     const gcsUri = String(req.query.gcsUri || '');
@@ -818,6 +1407,275 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
   }
 });
 
+app.get('/api/workflows', requireApiAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+    await syncAuthenticatedUser(userId);
+    const workflows = await listWorkflowDefinitions({ clerkUserId: userId, limit: 80 });
+    res.json({ workflows });
+  } catch (error) {
+    console.error('List workflows error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to list workflows');
+  }
+});
+
+app.post('/api/workflows', requireApiAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+    await syncAuthenticatedUser(userId);
+    const name = String(req.body?.name || '').trim();
+    if (!name) {
+      res.status(400).send('Workflow name is required.');
+      return;
+    }
+    const description = String(req.body?.description || '').trim();
+    const graph = safeJsonObject(req.body?.graph, buildDefaultWorkflowGraph());
+    const created = await createWorkflowDefinition({
+      clerkUserId: userId,
+      name,
+      description,
+      graphJson: graph,
+    });
+    if (!created?.workflow?.id) {
+      res.status(500).send('Failed to create workflow.');
+      return;
+    }
+    res.json({
+      workflow: created.workflow,
+      version: created.version,
+    });
+  } catch (error) {
+    console.error('Create workflow error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to create workflow');
+  }
+});
+
+app.get('/api/workflows/:workflowId', requireApiAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+    const workflowId = String(req.params.workflowId || '').trim();
+    const workflow = await getWorkflowDefinitionById({
+      clerkUserId: userId,
+      workflowId,
+    });
+    if (!workflow) {
+      res.status(404).send('Workflow not found');
+      return;
+    }
+    res.json({ workflow });
+  } catch (error) {
+    console.error('Get workflow error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to load workflow');
+  }
+});
+
+app.post('/api/workflows/:workflowId/versions', requireApiAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+    const workflowId = String(req.params.workflowId || '').trim();
+    const graph = safeJsonObject(req.body?.graph, null);
+    if (!graph || !Array.isArray(graph.nodes) || graph.nodes.length === 0) {
+      res.status(400).send('Workflow graph with nodes is required.');
+      return;
+    }
+    const version = await createWorkflowVersion({
+      clerkUserId: userId,
+      workflowId,
+      graphJson: graph,
+      publish: Boolean(req.body?.publish),
+    });
+    if (!version?.id) {
+      res.status(404).send('Workflow not found or version creation failed.');
+      return;
+    }
+    res.json({ version });
+  } catch (error) {
+    console.error('Create workflow version error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to create workflow version');
+  }
+});
+
+app.post('/api/workflows/:workflowId/publish', requireApiAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+    const workflowId = String(req.params.workflowId || '').trim();
+    const versionId = String(req.body?.versionId || '').trim();
+    if (!versionId) {
+      res.status(400).send('versionId is required');
+      return;
+    }
+    const published = await publishWorkflowVersion({
+      clerkUserId: userId,
+      workflowId,
+      versionId,
+    });
+    if (!published) {
+      res.status(404).send('Workflow/version not found');
+      return;
+    }
+    res.json({ ok: true, workflowId, versionId });
+  } catch (error) {
+    console.error('Publish workflow version error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to publish workflow version');
+  }
+});
+
+app.get('/api/workflows/:workflowId/runs', requireApiAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+    const workflowId = String(req.params.workflowId || '').trim();
+    const runs = await listWorkflowRuns({
+      clerkUserId: userId,
+      workflowId,
+      limit: Math.min(200, Math.max(1, Number(req.query.limit || 80))),
+    });
+    res.json({ runs });
+  } catch (error) {
+    console.error('List workflow runs error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to list workflow runs');
+  }
+});
+
+app.post('/api/workflows/:workflowId/runs', requireApiAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+    await syncAuthenticatedUser(userId);
+    const workflowId = String(req.params.workflowId || '').trim();
+    const workflow = await getWorkflowDefinitionById({
+      clerkUserId: userId,
+      workflowId,
+    });
+    if (!workflow?.id) {
+      res.status(404).send('Workflow not found');
+      return;
+    }
+
+    const selectedVersion = resolveWorkflowVersionForRun({
+      workflow,
+      requestedVersionId: req.body?.workflowVersionId,
+    });
+    if (!selectedVersion?.id) {
+      res.status(400).send('No workflow version available to run.');
+      return;
+    }
+
+    const run = await createWorkflowRun({
+      clerkUserId: userId,
+      workflowId: workflow.id,
+      workflowVersionId: selectedVersion.id,
+      inputJson: safeJsonObject(req.body?.input, {}),
+      status: 'queued',
+    });
+    if (!run?.id) {
+      res.status(500).send('Failed to create workflow run.');
+      return;
+    }
+    queueWorkflowRunExecution({
+      runId: run.id,
+      clerkUserId: userId,
+    });
+    res.json({
+      run: {
+        ...run,
+        workflow_name: workflow.name,
+        version_number: selectedVersion.version_number,
+      },
+    });
+  } catch (error) {
+    console.error('Create workflow run error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to start workflow run');
+  }
+});
+
+app.get('/api/workflow-runs/:runId', requireApiAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+    const runId = String(req.params.runId || '').trim();
+    const run = await getWorkflowRunById({
+      clerkUserId: userId,
+      runId,
+    });
+    if (!run) {
+      res.status(404).send('Workflow run not found');
+      return;
+    }
+    res.json({ run });
+  } catch (error) {
+    console.error('Get workflow run error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to load workflow run');
+  }
+});
+
+app.post('/api/workflow-runs/:runId/retry-failed', requireApiAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+    const runId = String(req.params.runId || '').trim();
+    const originalRun = await getWorkflowRunById({
+      clerkUserId: userId,
+      runId,
+    });
+    if (!originalRun) {
+      res.status(404).send('Workflow run not found');
+      return;
+    }
+    const retryRun = await createWorkflowRun({
+      clerkUserId: userId,
+      workflowId: originalRun.workflow_id,
+      workflowVersionId: originalRun.workflow_version_id,
+      inputJson: safeJsonObject(originalRun.input_json, {}),
+      status: 'queued',
+    });
+    if (!retryRun?.id) {
+      res.status(500).send('Failed to create retry run');
+      return;
+    }
+    queueWorkflowRunExecution({
+      runId: retryRun.id,
+      clerkUserId: userId,
+    });
+    res.json({ run: retryRun });
+  } catch (error) {
+    console.error('Retry workflow run error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to retry workflow run');
+  }
+});
+
 app.post('/api/bootstrap', requireApiAuth, async (req, res) => {
   try {
     const { userId } = getAuth(req);
@@ -1051,101 +1909,29 @@ app.post('/api/upload-reference-image', requireApiAuth, async (req, res) => {
 });
 
 app.post('/api/stitch', requireApiAuth, async (req, res) => {
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'veo-stitch-'));
   try {
     const { userId } = getAuth(req);
     if (!userId) {
       res.status(401).send('Unauthorized');
       return;
     }
-    const transition = String(req.body?.transition || 'cut').toLowerCase();
-    const allowedTransitions = new Set(['cut', 'dissolve', 'fade']);
-    const selectedTransition = allowedTransitions.has(transition) ? transition : 'cut';
-    const videoUris = Array.isArray(req.body?.videoUris)
-      ? req.body.videoUris.map((item) => String(item || '')).filter((item) => item.startsWith('gs://'))
+    const inputVideoUris = Array.isArray(req.body?.videoUris)
+      ? req.body.videoUris.map((item) => String(item || '').trim()).filter((item) => item.startsWith('gs://'))
       : [];
-    if (videoUris.length < 2) {
+    if (inputVideoUris.length < 2) {
       res.status(400).send('At least two videoUris are required for stitching.');
       return;
     }
-
-    const localFiles = [];
-    for (let i = 0; i < videoUris.length; i += 1) {
-      const parsed = parseGcsUri(videoUris[i]);
-      if (!parsed) continue;
-      const localPath = path.join(tempDir, `clip-${String(i + 1).padStart(2, '0')}.mp4`);
-      await storage.bucket(parsed.bucketName).file(parsed.objectPath).download({ destination: localPath });
-      localFiles.push(localPath);
-    }
-    if (localFiles.length < 2) {
-      res.status(400).send('Unable to resolve enough clips for stitching.');
-      return;
-    }
-
-    const outputPath = path.join(tempDir, `stitched-${randomUUID()}.mp4`);
-    if (selectedTransition === 'cut') {
-      const concatListPath = path.join(tempDir, 'concat-list.txt');
-      const content = localFiles.map((filePath) => `file '${filePath.replace(/'/g, "'\\''")}'`).join('\n');
-      await fs.writeFile(concatListPath, content, 'utf8');
-      await runCommand('ffmpeg', [
-        '-y',
-        '-f',
-        'concat',
-        '-safe',
-        '0',
-        '-i',
-        concatListPath,
-        '-c',
-        'copy',
-        outputPath,
-      ]);
-    } else {
-      const durations = [];
-      for (const filePath of localFiles) {
-        durations.push(await ffprobeDuration(filePath));
-      }
-      const transitionFilter = buildTransitionFilter({
-        transition: selectedTransition,
-        clipCount: localFiles.length,
-        durations,
-      });
-      const args = ['-y'];
-      for (const filePath of localFiles) {
-        args.push('-i', filePath);
-      }
-      args.push(
-        '-filter_complex',
-        transitionFilter.filter,
-        '-map',
-        transitionFilter.outputLabel,
-        '-an',
-        '-c:v',
-        'libx264',
-        '-pix_fmt',
-        'yuv420p',
-        outputPath
-      );
-      await runCommand('ffmpeg', args);
-    }
-
-    const bucketName = parseBucketFromOutputUri();
-    if (!bucketName) {
-      res.status(500).send('Missing VERTEX_OUTPUT_GCS_URI bucket configuration');
-      return;
-    }
-    const stitchedObjectPath = toStitchedObjectPath(userId);
-    const destination = storage.bucket(bucketName).file(stitchedObjectPath);
-    const stitchedBuffer = await fs.readFile(outputPath);
-    await destination.save(stitchedBuffer, {
-      contentType: 'video/mp4',
-      resumable: false,
+    const stitched = await stitchVideoUrisInternal({
+      videoUris: inputVideoUris,
+      transition: req.body?.transition,
+      userId,
     });
-    const stitchedUri = `gs://${bucketName}/${stitchedObjectPath}`;
     const apiBaseUrl = buildApiBaseUrl(req);
     res.json({
-      stitchedUri,
-      videoUrl: `${apiBaseUrl}/api/video-file?gcsUri=${encodeURIComponent(stitchedUri)}`,
-      transition: selectedTransition,
+      stitchedUri: stitched.stitchedUri,
+      videoUrl: `${apiBaseUrl}/api/video-file?gcsUri=${encodeURIComponent(stitched.stitchedUri)}`,
+      transition: stitched.transition,
     });
   } catch (error) {
     console.error('Stitch error:', error);
@@ -1154,8 +1940,6 @@ app.post('/api/stitch', requireApiAuth, async (req, res) => {
       category: 'stitching',
       retryable: true,
     });
-  } finally {
-    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
   }
 });
 

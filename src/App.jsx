@@ -8,6 +8,7 @@ import BillingPage from './components/BillingPage';
 import PricingPage from './components/PricingPage';
 import TermsPage from './components/TermsPage';
 import PrivacyPage from './components/PrivacyPage';
+import WorkflowBuilderPage from './components/WorkflowBuilderPage';
 
 function App() {
   return (
@@ -33,6 +34,19 @@ function App() {
       />
 
       <Route path="/share/:shareId" element={<SharedChatPage />} />
+      <Route
+        path="/workflows"
+        element={
+          <>
+            <SignedIn>
+              <WorkflowBuilderPage />
+            </SignedIn>
+            <SignedOut>
+              <Navigate to="/sign-in" replace />
+            </SignedOut>
+          </>
+        }
+      />
       <Route path="/pricing" element={<PricingPage />} />
       <Route path="/terms" element={<TermsPage />} />
       <Route path="/privacy" element={<PrivacyPage />} />

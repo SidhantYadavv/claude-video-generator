@@ -17,6 +17,8 @@ const planDisplay = {
   business: { name: 'Business', tagline: 'For agencies and high-throughput teams.' },
 };
 
+const normalizePlanCode = (value) => String(value || '').trim().toLowerCase();
+
 const statusTone = {
   active: 'text-emerald-200 bg-emerald-500/15 border-emerald-300/40',
   trialing: 'text-sky-200 bg-sky-500/15 border-sky-300/40',
@@ -44,7 +46,7 @@ const formatDate = (value) => {
 };
 
 const formatPlanName = (code) => {
-  const normalized = String(code || '').trim().toLowerCase();
+  const normalized = normalizePlanCode(code);
   return planDisplay[normalized]?.name || normalized.replace(/_/g, ' ') || 'Unknown';
 };
 
@@ -124,21 +126,34 @@ function BillingPage() {
     }
   };
 
-  const rawPlanCode = String(status?.planCode || 'free_trial').toLowerCase();
+  const rawPlanCode = normalizePlanCode(status?.planCode || 'free_trial');
   const currentPlanCode = rawPlanCode === 'uwaterloo_free' ? 'free_trial' : rawPlanCode;
   const currentTier = Number(tierOrder[currentPlanCode] ?? 0);
-  const paidPlans = useMemo(
+  const normalizedPlans = useMemo(
     () =>
-      plans
-        .filter((plan) => ['starter', 'pro', 'business'].includes(plan.code))
-        .sort((a, b) => Number(tierOrder[a.code] ?? 99) - Number(tierOrder[b.code] ?? 99)),
+      plans.map((plan) => ({
+        ...plan,
+        code: normalizePlanCode(plan.code),
+      })),
     [plans]
   );
+  const paidPlans = useMemo(
+    () =>
+      normalizedPlans
+        .filter((plan) => plan.code !== 'free_trial' && Number(plan.priceCents || 0) > 0)
+        .sort((a, b) => {
+          const tierDelta = Number(tierOrder[a.code] ?? 99) - Number(tierOrder[b.code] ?? 99);
+          if (tierDelta !== 0) return tierDelta;
+          return Number(a.priceCents || 0) - Number(b.priceCents || 0);
+        }),
+    [normalizedPlans]
+  );
   const currentPlan =
-    plans.find((plan) => plan.code === currentPlanCode) ||
+    normalizedPlans.find((plan) => plan.code === currentPlanCode) ||
     paidPlans.find((plan) => plan.code === currentPlanCode) ||
     null;
-  const upgradePlans = paidPlans.filter((plan) => Number(tierOrder[plan.code] ?? 0) > currentTier);
+  const upgradePlans = paidPlans.filter((plan) => Number(tierOrder[plan.code] ?? 1) > currentTier);
+  const isHighestTier = currentTier >= Math.max(...Object.values(tierOrder));
   const usageUsed = Number(status?.usage?.used || 0);
   const usageLimit = status?.usage?.limit == null ? null : Number(status?.usage?.limit || 0);
   const usageUnit = status?.usageUnit || 'credits';
@@ -294,9 +309,15 @@ function BillingPage() {
 
           <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
             {upgradePlans.length === 0 && (
-              <div className="lg:col-span-3 rounded-2xl border border-emerald-300/30 bg-emerald-500/10 px-5 py-4 text-sm text-emerald-100">
-                You are already on the highest available tier.
-              </div>
+              isHighestTier ? (
+                <div className="lg:col-span-3 rounded-2xl border border-emerald-300/30 bg-emerald-500/10 px-5 py-4 text-sm text-emerald-100">
+                  You are already on the highest available tier.
+                </div>
+              ) : (
+                <div className="lg:col-span-3 rounded-2xl border border-amber-300/30 bg-amber-500/10 px-5 py-4 text-sm text-amber-100">
+                  Upgrade plans are temporarily unavailable. Refresh this page, then try again.
+                </div>
+              )
             )}
 
             {upgradePlans.map((plan, index) => (

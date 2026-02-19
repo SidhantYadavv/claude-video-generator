@@ -35,7 +35,7 @@ const SidebarLeft = ({ chats, currentChatId, switchChat, createNewChat, onLoadMo
                     </div>
                     {isHovered && (
                         <span className="text-xl font-extrabold tracking-tighter text-white animate-in fade-in slide-in-from-left-2 duration-200">
-                            Modiva
+                            Clawd Video
                         </span>
                     )}
                 </Link>

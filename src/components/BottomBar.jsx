@@ -11,7 +11,7 @@ const BottomBar = ({
     stitchTransition, setStitchTransition,
     resolution, setResolution,
     watermark, setWatermark,
-    voiceStyle = 'natural', setVoiceStyle,
+    voiceStyle = 'studio', setVoiceStyle,
     isGenerating, onGenerate,
     skills = [],
     selectedSkillIds = [],
@@ -119,10 +119,11 @@ const BottomBar = ({
                                             <div>
                                                 <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Voice Style</label>
                                                 <select
-                                                    value={voiceStyle || 'natural'}
+                                                    value={voiceStyle || 'studio'}
                                                     onChange={(event) => setVoiceStyle && setVoiceStyle(event.target.value)}
                                                     className="w-full bg-brand-dark border border-gray-600 rounded p-1.5 text-xs text-white outline-none"
                                                 >
+                                                    <option value="studio">Studio</option>
                                                     <option value="natural">Natural</option>
                                                     <option value="calm">Calm</option>
                                                     <option value="energetic">Energetic</option>

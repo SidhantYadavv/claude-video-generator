@@ -89,6 +89,10 @@ const BUSINESS_BANNED_PHRASES = [
     'kinda',
 ];
 const VOICE_STYLE_PRESETS = {
+    studio: {
+        label: 'Studio',
+        guidance: 'Studio-clean and conversational. Keep a steady, natural cadence with clear diction and relaxed pauses.',
+    },
     natural: {
         label: 'Natural',
         guidance: 'Sound like a real person speaking to one friend. Keep relaxed phrasing and realistic pauses.',
@@ -131,6 +135,7 @@ const HIGH_TRUST_DOMAINS = new Set([
 ]);
 const ANNOUNCER_TONE_PATTERN = /\b(introducing|presenting|discover|unleash|revolutionary|ultimate|don't miss|act now|limited[-\s]?time|buy now|order now|this changes everything)\b/i;
 const ROBOTIC_TONE_PATTERN = /\b(in this video|today we are going to|furthermore|moreover|therefore|as you can see|seamlessly|state[-\s]?of[-\s]?the[-\s]?art)\b/i;
+const UNNATURAL_SPEECH_PATTERN = /(\.{2,}|(^|\s)(uh|um|erm)(\s|$)|okay\?\s*$)/i;
 
 const parseDomainPatterns = (value = '') =>
     String(value || '')
@@ -145,13 +150,14 @@ const LOW_TRUST_DOMAINS = new Set([
 
 const normalizeVoiceStyle = (value = '') => {
     const normalized = String(value || '').trim().toLowerCase();
+    if (normalized === 'studio') return 'studio';
     if (normalized === 'calm') return 'calm';
     if (normalized === 'energetic') return 'energetic';
     if (normalized === 'authoritative') return 'authoritative';
-    return 'natural';
+    return 'studio';
 };
 
-const getVoiceStylePreset = (value = 'natural') => VOICE_STYLE_PRESETS[normalizeVoiceStyle(value)] || VOICE_STYLE_PRESETS.natural;
+const getVoiceStylePreset = (value = 'studio') => VOICE_STYLE_PRESETS[normalizeVoiceStyle(value)] || VOICE_STYLE_PRESETS.studio;
 
 const extractDomainFromUrl = (value = '') => {
     try {
@@ -261,14 +267,18 @@ const extractSpokenScriptFromPrompt = (value = '') => {
 
 const sanitizeSpeechText = (value = '') =>
     String(value || '')
+        .replace(/["“”]/g, '"')
+        .replace(/\.{2,}/g, '.')
         .replace(/\s+/g, ' ')
         .replace(/\s+([,.!?;:])/g, '$1')
+        .replace(/^"+|"+$/g, '')
         .trim();
 
 const hasAnnouncerTone = (value = '') => ANNOUNCER_TONE_PATTERN.test(String(value || ''));
 const hasRoboticTone = (value = '') => ROBOTIC_TONE_PATTERN.test(String(value || ''));
+const hasUnnaturalSpeechArtifacts = (value = '') => UNNATURAL_SPEECH_PATTERN.test(String(value || ''));
 
-const replaceSpokenScriptInPrompt = ({ promptText = '', spokenScript = '', voiceStyle = 'natural' }) => {
+const replaceSpokenScriptInPrompt = ({ promptText = '', spokenScript = '', voiceStyle = 'studio' }) => {
     const normalizedPrompt = String(promptText || '').trim();
     const cleanScript = sanitizeSpeechText(spokenScript);
     if (!normalizedPrompt || !cleanScript) return normalizedPrompt;
@@ -1153,7 +1163,7 @@ export const generateVideoFlow = ai.defineFlow(
             durationSeconds = 4,
             resolution = '1080p',
             promptEnhancement = false,
-            voiceStyle = 'natural',
+            voiceStyle = 'studio',
             outputStorageUri,
             projectId,
             location,
@@ -1894,7 +1904,7 @@ Output plain text only.`,
         const speechSuppressed = speechPreference === 'off';
         const voiceStylePreset = getVoiceStylePreset(selectedVoiceStyle);
         const speechStyleGuidance = speechRequested
-            ? `Speech is requested. Voice preset: ${voiceStylePreset.label}. ${voiceStylePreset.guidance} For ${normalizedDurationSeconds}s, target ${dialogueWordRange.min}-${dialogueWordRange.max} spoken words with natural micro-pauses. Avoid announcer delivery and over-enunciation.`
+            ? `Speech is requested. Voice preset: ${voiceStylePreset.label}. ${voiceStylePreset.guidance} For ${normalizedDurationSeconds}s, target ${dialogueWordRange.min}-${dialogueWordRange.max} spoken words with natural micro-pauses. Keep audio studio-clean: one close speaker voice, low background noise, and no synthetic/robotic pacing. Avoid announcer delivery and over-enunciation.`
             : speechSuppressed
                 ? 'Speech is explicitly disabled by the user. Do not include voiceover, narration, dialogue, or lip-synced talking.'
                 : `Speech is not explicitly requested. Prefer visual storytelling with no narration or dialogue.`;
@@ -1940,6 +1950,7 @@ VISUAL REQUIREMENTS:
 - Include this exact direction:
 "Character speaks at a natural, conversational pace with slight energy"
 - Keep delivery human: short clauses, natural pauses, no robotic cadence.
+- Avoid ellipses, filler utterances ("uh/um"), or awkward tag endings like "okay?".
 
 OUTPUT (strict JSON only, no markdown):
 {
@@ -2089,8 +2100,9 @@ OUTPUT (strict JSON only, no markdown):
                 currentWordCount < dialogueWordRange.min ||
                 currentWordCount > dialogueWordRange.max;
             const requiresToneRewrite = hasAnnouncerTone(currentScript) || hasRoboticTone(currentScript);
+            const requiresArtifactRewrite = hasUnnaturalSpeechArtifacts(currentScript);
             const hasBannedBusinessLanguage = useBusinessIntroTemplate && containsBannedBusinessPhrase(currentScript);
-            if (!requiresWordCountRewrite && !requiresToneRewrite && !hasBannedBusinessLanguage) {
+            if (!requiresWordCountRewrite && !requiresToneRewrite && !requiresArtifactRewrite && !hasBannedBusinessLanguage) {
                 return {
                     prompt: replaceSpokenScriptInPrompt({
                         promptText: normalizedPrompt,
@@ -2114,6 +2126,7 @@ Rewrite requirements:
 - Voice style: ${voiceStylePreset.label}. ${voiceStylePreset.guidance}
 - Must sound like a real person (no robotic cadence).
 - Must NOT use announcer language.
+- Remove ellipses and filler utterances ("uh", "um"), and avoid awkward tag endings like "okay?".
 - Avoid these terms/phrases: introducing, presenting, discover, unleash, revolutionary, ultimate, don't miss, act now, limited time.
 - Return strict JSON only:
 {
@@ -2131,6 +2144,7 @@ Rewrite requirements:
                     rewrittenWords <= dialogueWordRange.max &&
                     !hasAnnouncerTone(rewritten) &&
                     !hasRoboticTone(rewritten) &&
+                    !hasUnnaturalSpeechArtifacts(rewritten) &&
                     !(useBusinessIntroTemplate && containsBannedBusinessPhrase(rewritten));
                 if (rewrittenValid) {
                     return {
@@ -2152,7 +2166,8 @@ Rewrite requirements:
                 fallbackWords >= dialogueWordRange.min &&
                 fallbackWords <= dialogueWordRange.max &&
                 !hasAnnouncerTone(fallbackScript) &&
-                !hasRoboticTone(fallbackScript)
+                !hasRoboticTone(fallbackScript) &&
+                !hasUnnaturalSpeechArtifacts(fallbackScript)
             ) {
                 return {
                     prompt: replaceSpokenScriptInPrompt({
@@ -2200,7 +2215,7 @@ Rewrite requirements:
         // Use defaults if hardcoded env vars are passed in input or available in process.env
         const finalProjectId = projectId || process.env.GCP_PROJECT_ID;
         const finalLocation = location || process.env.GCP_LOCATION || 'us-central1';
-        const finalModelId = veoModelId || process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-fast-generate-001';
+        const finalModelId = veoModelId || process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-generate-001';
 
         if (!finalProjectId) {
             throw new Error('Project ID is required.');

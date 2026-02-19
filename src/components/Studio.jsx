@@ -55,6 +55,31 @@ function Studio() {
         );
     };
 
+    const isProtectedVideoProxyUrl = (value = '') => String(value || '').includes('/api/video-file?gcsUri=');
+
+    const normalizeProtectedVideoProxyUrl = (value = '') => {
+        const raw = String(value || '').trim();
+        if (!raw || !isProtectedVideoProxyUrl(raw)) return raw;
+        if (typeof window === 'undefined') return raw;
+        try {
+            const parsed = new URL(raw, window.location.origin);
+            return `${window.location.origin}${parsed.pathname}${parsed.search}`;
+        } catch {
+            return raw.startsWith('/') ? `${window.location.origin}${raw}` : raw;
+        }
+    };
+
+    const normalizeChatVideoUrls = (chat) => ({
+        ...chat,
+        messages: Array.isArray(chat?.messages)
+            ? chat.messages.map((message) => (
+                message?.videoUrl
+                    ? { ...message, videoUrl: normalizeProtectedVideoProxyUrl(message.videoUrl) }
+                    : message
+            ))
+            : [],
+    });
+
     // Data State
     const [chats, setChats] = useState([defaultChat]);
     const [currentChatId, setCurrentChatId] = useState('default');
@@ -79,7 +104,7 @@ function Studio() {
 
     // Hoisted Settings State
     const [prompt, setPrompt] = useState('');
-    const [model, setModel] = useState('veo-3.1-fast-generate-001');
+    const [model, setModel] = useState('veo-3.1-generate-001');
     const [ratio, setRatio] = useState('16:9');
     const [duration, setDuration] = useState('4s');
     const [resolution, setResolution] = useState('1080p');
@@ -87,7 +112,7 @@ function Studio() {
     const [targetLength, setTargetLength] = useState(4);
     const [stitchTransition, setStitchTransition] = useState('cut');
     const [intentHint, setIntentHint] = useState('auto');
-    const [voiceStyle, setVoiceStyle] = useState('natural');
+    const [voiceStyle, setVoiceStyle] = useState('studio');
     const firstFrameApprovalTimeoutMs = normalizeFirstFrameTimeoutMs(
         import.meta.env.VITE_FIRST_FRAME_APPROVAL_TIMEOUT_MS
     );
@@ -336,28 +361,30 @@ function Studio() {
 
     const resolvePlayableVideoUrl = async (url) => {
         if (!url || typeof url !== 'string') return url;
-        const isProtectedVideoProxy = url.includes('/api/video-file?gcsUri=');
+        const normalizedUrl = normalizeProtectedVideoProxyUrl(url);
+        const isProtectedVideoProxy = isProtectedVideoProxyUrl(normalizedUrl);
         if (!isProtectedVideoProxy) return url;
 
-        const apiBase = import.meta.env.VITE_API_BASE_URL || '';
         const token = await getTokenWithRetry(getToken);
-        if (!token) return url;
+        if (!token) return normalizedUrl;
 
         try {
-            const absoluteUrl = url.startsWith('http') ? url : `${apiBase}${url}`;
+            const absoluteUrl = normalizedUrl.startsWith('http')
+                ? normalizedUrl
+                : `${window.location.origin}${normalizedUrl.startsWith('/') ? '' : '/'}${normalizedUrl}`;
             const response = await fetch(absoluteUrl, {
                 method: 'GET',
                 headers: {
                     Authorization: `Bearer ${token}`,
                 },
             });
-            if (!response.ok) return url;
+            if (!response.ok) return normalizedUrl;
             const blob = await response.blob();
             const objectUrl = URL.createObjectURL(blob);
             historyVideoBlobUrlsRef.current.push(objectUrl);
             return objectUrl;
         } catch {
-            return url;
+            return normalizedUrl;
         }
     };
 
@@ -1877,29 +1904,31 @@ function Studio() {
 
     const hydrateChatVideos = async (chatId, chatData = null) => {
         if (!chatId || hydratedChatIdsRef.current.has(chatId)) return;
-        const apiBase = import.meta.env.VITE_API_BASE_URL || '';
         const token = await getTokenWithRetry(getToken);
         if (!token) return;
 
         const resolveVideoUrl = async (url) => {
             if (!url || typeof url !== 'string') return url;
-            const isProtectedVideoProxy = url.includes('/api/video-file?gcsUri=');
+            const normalizedUrl = normalizeProtectedVideoProxyUrl(url);
+            const isProtectedVideoProxy = isProtectedVideoProxyUrl(normalizedUrl);
             if (!isProtectedVideoProxy) return url;
             try {
-                const absoluteUrl = url.startsWith('http') ? url : `${apiBase}${url}`;
+                const absoluteUrl = normalizedUrl.startsWith('http')
+                    ? normalizedUrl
+                    : `${window.location.origin}${normalizedUrl.startsWith('/') ? '' : '/'}${normalizedUrl}`;
                 const response = await fetch(absoluteUrl, {
                     method: 'GET',
                     headers: {
                         Authorization: `Bearer ${token}`,
                     },
                 });
-                if (!response.ok) return url;
+                if (!response.ok) return normalizedUrl;
                 const blob = await response.blob();
                 const objectUrl = URL.createObjectURL(blob);
                 historyVideoBlobUrlsRef.current.push(objectUrl);
                 return objectUrl;
             } catch {
-                return url;
+                return normalizedUrl;
             }
         };
 
@@ -1921,18 +1950,19 @@ function Studio() {
     const loadHistoryPage = async ({ offset = 0, append = false }) => {
         const data = await fetchHistory({ getToken, offset, limit: 6, messageLimit: 18 });
         if (Array.isArray(data?.chats)) {
+            const normalizedChats = data.chats.map((chat) => normalizeChatVideoUrls(chat));
             setChats((prev) => {
-                if (!append) return data.chats.length > 0 ? data.chats : [defaultChat];
+                if (!append) return normalizedChats.length > 0 ? normalizedChats : [defaultChat];
                 const merged = [...prev];
-                for (const chat of data.chats) {
+                for (const chat of normalizedChats) {
                     if (!merged.some((existing) => existing.id === chat.id)) merged.push(chat);
                 }
                 return merged;
             });
             setHistoryHasMore(Boolean(data?.page?.hasMore));
             setHistoryNextOffset(Number(data?.page?.nextOffset || 0));
-            if (!append && data.chats.length > 0) {
-                setCurrentChatId(data.chats[0].id);
+            if (!append && normalizedChats.length > 0) {
+                setCurrentChatId(normalizedChats[0].id);
             }
         }
     };

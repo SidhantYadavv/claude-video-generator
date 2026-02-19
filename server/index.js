@@ -64,6 +64,10 @@ app.use(
     credentials: true,
   })
 );
+app.use('/api', (_req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
 const jsonParser = express.json({ limit: '12mb' });
 app.use((req, res, next) => {
   if (req.path === '/api/stripe/webhook') {
@@ -553,10 +557,31 @@ const buildTransitionFilter = ({ transition, clipCount, durations }) => {
   };
 };
 
+const normalizeOrigin = (value = '') => {
+  try {
+    const parsed = new URL(String(value || '').trim());
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return '';
+  }
+};
+
 const buildApiBaseUrl = (req) => {
   const forwardedProto = String(req.get('x-forwarded-proto') || '').split(',')[0].trim();
+  const forwardedHost = String(req.get('x-forwarded-host') || '').split(',')[0].trim();
+  const requestHost = String(req.get('host') || '').trim();
+  const resolvedHost = forwardedHost || requestHost;
   const resolvedProto = forwardedProto || req.protocol || 'https';
-  return `${resolvedProto}://${req.get('host')}`;
+  const normalizedClientOrigin = normalizeOrigin(clientOrigin);
+  const lowerHost = resolvedHost.toLowerCase();
+
+  if (normalizedClientOrigin && lowerHost.endsWith('.run.app')) {
+    return normalizedClientOrigin;
+  }
+  if (resolvedHost) {
+    return `${resolvedProto}://${resolvedHost}`;
+  }
+  return normalizedClientOrigin || `${resolvedProto}://localhost`;
 };
 
 const resolveMessageGcsUri = (message = {}) => {
@@ -607,6 +632,18 @@ const categorizeGenerationError = (error) => {
     return { category: 'validation', retryable: false };
   }
   return { category: 'unknown', retryable: true };
+};
+
+const SPEECH_NEGATIVE_PATTERN = /\b(no voiceover|no narration|without narration|no dialogue|no talking|no speaking|silent|mute|no voice)\b/i;
+
+const shouldPrioritizeStudioAudioModel = ({
+  prompt = '',
+  userResponse = '',
+  refinedPrompt = '',
+}) => {
+  const combined = `${prompt || ''}\n${userResponse || ''}\n${refinedPrompt || ''}`.trim();
+  if (!combined) return false;
+  return !SPEECH_NEGATIVE_PATTERN.test(combined);
 };
 
 const estimateGenerationCredits = ({
@@ -1233,7 +1270,7 @@ const executeWorkflowNode = async ({
       outputStorageUri: process.env.VERTEX_OUTPUT_GCS_URI,
       projectId: process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT,
       location: process.env.GCP_LOCATION || 'us-central1',
-      veoModelId: String(config.veoModelId || process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-fast-generate-001'),
+      veoModelId: String(config.veoModelId || process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-generate-001'),
       skillContext: '',
       memoryContext: '',
     });
@@ -2556,11 +2593,18 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
   const location = process.env.GCP_LOCATION || 'us-central1';
   const requestedVeoModel = String(model || '').trim();
   const allowedVeoModels = new Set(['veo-3.1-fast-generate-001', 'veo-3.1-generate-001']);
-  const configuredDefaultVeoModel = String(process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-fast-generate-001').trim();
+  const configuredDefaultVeoModel = String(process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-generate-001').trim();
   const defaultVeoModel = allowedVeoModels.has(configuredDefaultVeoModel)
     ? configuredDefaultVeoModel
-    : 'veo-3.1-fast-generate-001';
-  const veoModelId = allowedVeoModels.has(requestedVeoModel) ? requestedVeoModel : defaultVeoModel;
+    : 'veo-3.1-generate-001';
+  const requestedOrDefaultModel = allowedVeoModels.has(requestedVeoModel) ? requestedVeoModel : defaultVeoModel;
+  const shouldForceQualityModel = shouldPrioritizeStudioAudioModel({
+    prompt,
+    userResponse,
+    refinedPrompt,
+  });
+  const veoModelId = shouldForceQualityModel ? 'veo-3.1-generate-001' : requestedOrDefaultModel;
+  const modelAutoUpgradedForAudio = shouldForceQualityModel && requestedOrDefaultModel !== 'veo-3.1-generate-001';
   const outputStorageUri = process.env.VERTEX_OUTPUT_GCS_URI;
 
   if (!projectId) {
@@ -2602,9 +2646,13 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         });
         return;
       }
-      if (allowance.planCode === 'free_trial' && Number(durationSeconds || 8) !== 8) {
+      const trialSecondsLimit = Math.max(
+        4,
+        Number(process.env.TRIAL_GENERATION_SECONDS_LIMIT || 8)
+      );
+      if (allowance.planCode === 'free_trial' && Number(durationSeconds || 0) > trialSecondsLimit) {
         res.status(402).json({
-          error: 'Free trial includes one 8-second video. Subscribe for custom durations.',
+          error: `Free trial allows up to ${trialSecondsLimit} seconds per video. Subscribe for longer durations.`,
           category: 'quota',
           retryable: false,
           usage: allowance.usage || null,
@@ -2623,7 +2671,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         conversationId,
         prompt,
         userResponse,
-        model,
+        model: veoModelId,
         ratio,
         durationSeconds,
         resolution,
@@ -2672,7 +2720,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       memoryContext: [memoryContext, topRatedContext ? `Top 5-star prompts:\n${topRatedContext}` : '']
         .filter(Boolean)
         .join('\n\n'),
-      model,
+      model: veoModelId,
       ratio,
       durationSeconds,
       resolution,
@@ -2724,7 +2772,9 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         useCase: result?.metadata?.use_case || 'other',
         intentFamily: result?.metadata?.intent_family || 'general',
         researchMode: result?.metadata?.research_mode || 'standard',
-        voiceStyle: result?.metadata?.voice_style || 'natural',
+        voiceStyle: result?.metadata?.voice_style || 'studio',
+        model: veoModelId,
+        modelAutoUpgradedForAudio,
         missingFields: Array.isArray(result?.metadata?.missing_fields) ? result.metadata.missing_fields : [],
         grounding: {
           used: Boolean(result?.metadata?.grounding_used),
@@ -2787,7 +2837,9 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         useCase: result?.metadata?.use_case || 'other',
         intentFamily: result?.metadata?.intent_family || 'general',
         researchMode: result?.metadata?.research_mode || 'standard',
-        voiceStyle: result?.metadata?.voice_style || 'natural',
+        voiceStyle: result?.metadata?.voice_style || 'studio',
+        model: veoModelId,
+        modelAutoUpgradedForAudio,
         grounding: {
           used: Boolean(result?.metadata?.grounding_used),
           query: result?.metadata?.grounding_query || '',
@@ -2880,7 +2932,9 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
           useCase: result?.metadata?.use_case || 'other',
           intentFamily: result?.metadata?.intent_family || 'general',
           researchMode: result?.metadata?.research_mode || 'standard',
-          voiceStyle: result?.metadata?.voice_style || 'natural',
+          voiceStyle: result?.metadata?.voice_style || 'studio',
+          model: veoModelId,
+          modelAutoUpgradedForAudio,
         });
         return;
       }

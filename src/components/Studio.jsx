@@ -8,7 +8,6 @@ import { useAuth, useClerk, UserButton } from '@clerk/clerk-react';
 import { estimateGenerationCredits } from '../utils/credits';
 import { getIntentModeLabel } from '../constants/intentModes';
 import {
-    canProceedWithFirstFrame,
     isSimpleAffirmative,
     isFirstFrameApprovalExpired,
     normalizeFirstFrameTimeoutMs,
@@ -588,23 +587,12 @@ function Studio() {
             return;
         }
 
-        const shouldUseReferenceImage = selectedFirstFrameReference
-            ? canProceedWithFirstFrame({
-                approvalStatus:
-                    decisionIntent === 'approve'
-                        ? 'approved'
-                        : firstFrameApproval?.status || '',
-                approvalExpiresAt,
-                decision: decisionIntent === 'approve' || firstFrameApproval?.status === 'approved' ? 'approve' : 'reject',
-                nowMs,
-            })
-            : effectiveReferenceImage
-                ? effectiveReferenceImage.source !== 'first_frame'
-                ? true
-                : false
-                : false;
+        const shouldUseReferenceImage = Boolean(
+            (selectedFirstFrameReference?.gcsUri || effectiveReferenceImage?.gcsUri) &&
+            decisionIntent !== 'skip'
+        );
         const referenceForRequest =
-            !shouldUseReferenceImage || decisionIntent === 'skip'
+            !shouldUseReferenceImage
                 ? null
                 : {
                     gcsUri: selectedFirstFrameReference?.gcsUri || effectiveReferenceImage?.gcsUri,

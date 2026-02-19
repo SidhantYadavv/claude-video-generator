@@ -2190,6 +2190,13 @@ Rewrite requirements:
 
         const speechEnforcement = await enforceSpeechRules(finalPrompt);
         finalPrompt = speechEnforcement.prompt;
+        if (shouldUseReferenceImage) {
+            const referenceFrameRule =
+                'Reference-frame requirement: the opening frame must match the attached reference image composition, subject identity, styling, and lighting before any motion begins.';
+            if (!/reference-frame requirement:/i.test(finalPrompt)) {
+                finalPrompt = `${finalPrompt}\n${referenceFrameRule}`;
+            }
+        }
 
         console.log(`[Agent] Final Prompt generated: ${finalPrompt}`);
 

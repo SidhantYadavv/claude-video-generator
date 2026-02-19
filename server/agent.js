@@ -362,6 +362,22 @@ const getDialogueWordRangeForDuration = (seconds = 4) => {
     return { min, max };
 };
 
+const getShotBeatPlanForDuration = (seconds = 4) => {
+    const totalSeconds = Math.max(4, Math.min(30, Number(seconds || 4)));
+    const minBeats = Math.max(1, Math.ceil(totalSeconds / 4));
+    const maxBeats = Math.max(minBeats, Math.floor(totalSeconds / 2));
+    const roughTarget = Math.round(totalSeconds / 3.5);
+    const targetBeats = Math.max(minBeats, Math.min(maxBeats, roughTarget || minBeats));
+    const avgSecondsPerBeat = Number((totalSeconds / targetBeats).toFixed(1));
+    return {
+        totalSeconds,
+        minBeats,
+        maxBeats,
+        targetBeats,
+        avgSecondsPerBeat,
+    };
+};
+
 const normalizeTextKey = (value = '') =>
     String(value || '')
         .toLowerCase()
@@ -1865,7 +1881,15 @@ Rules:
         }
 
         // Step 4: Prompt Engineering (Merge all context)
+        const normalizedDurationSeconds = Math.max(4, Math.min(30, Number(durationSeconds || 4)));
+        const dialogueWordRange = getDialogueWordRangeForDuration(normalizedDurationSeconds);
+        const shotBeatPlan = getShotBeatPlanForDuration(normalizedDurationSeconds);
         let smartCameraPlan = '';
+        const cameraPlanStructureGuidance = shotBeatPlan.targetBeats <= 1
+            ? '- Provide one complete beat that covers opening composition, subject action, and ending motion cue.'
+            : shotBeatPlan.targetBeats === 2
+                ? '- Beat 1 must establish the opening composition.\n- Beat 2 must land the ending action and motion cue.'
+                : `- Beat 1 must establish the opening composition.\n- Beats 2-${shotBeatPlan.targetBeats - 1} should progress action and transitions.\n- Beat ${shotBeatPlan.targetBeats} must land the ending action and motion cue.`;
         const cameraPlanResponse = await safeGenerate({
             prompt: `You are a cinematographer planning a short AI video.
 
@@ -1878,12 +1902,11 @@ ${executionGroundingContext || 'None'}
 Use case: ${executionProfile.label}
 Use case lens: ${executionProfile.planningLens}
 Intent family: ${executionIntentFamily}
+Target clip duration: ${normalizedDurationSeconds}s.
 
-Return 4 concise beats:
-1) Opening shot and framing
-2) Mid-sequence movement and transition
-3) Hero shot details
-4) Ending shot and motion cue
+Return exactly ${shotBeatPlan.targetBeats} concise beats (numbered 1 to ${shotBeatPlan.targetBeats}).
+- Each beat should map to approximately ${shotBeatPlan.avgSecondsPerBeat}s and stay within a 2-4 second visual beat rhythm.
+${cameraPlanStructureGuidance}
 
 Output plain text only.`,
             preferredModel: 'analysis',
@@ -1897,8 +1920,6 @@ Output plain text only.`,
             userResponse,
             intentHint,
         });
-        const normalizedDurationSeconds = Math.max(4, Math.min(30, Number(durationSeconds || 4)));
-        const dialogueWordRange = getDialogueWordRangeForDuration(normalizedDurationSeconds);
         const speechPreference = resolveSpeechPreference({ prompt, userResponse });
         const speechRequested = speechPreference === 'on';
         const speechSuppressed = speechPreference === 'off';
@@ -1911,6 +1932,9 @@ Output plain text only.`,
         const speechRuleLine = speechRequested
             ? `- If speech is included, keep it concise for duration (${normalizedDurationSeconds}s): ${dialogueWordRange.min}-${dialogueWordRange.max} words, natural and human in ${voiceStylePreset.label} style.`
             : '- Do not include spoken dialogue, voiceover, narration, or lip-synced talking.';
+        const promptWordLimit = normalizedDurationSeconds <= 12
+            ? 180
+            : Math.min(320, 180 + Math.max(0, shotBeatPlan.targetBeats - 4) * 18);
 
         let finalPrompt = refinedPrompt;
         if (!finalPrompt && useBusinessIntroTemplate && speechRequested) {
@@ -2069,7 +2093,9 @@ OUTPUT (strict JSON only, no markdown):
       **Negative Constraints**
 
       Rules:
-      - Shot List must contain exactly 4 beats in order, each one sentence.
+      - Shot List must contain exactly ${shotBeatPlan.targetBeats} beats in order, each one sentence.
+      - Pace each beat as a 2-4 second shot.
+      - For ${normalizedDurationSeconds}s total runtime, use ${shotBeatPlan.targetBeats} beats (~${shotBeatPlan.avgSecondsPerBeat}s per beat). Do not cram extra scenes.
       - Keep language concrete and visually testable.
       - Mention camera movement and lighting explicitly.
       ${speechRuleLine}
@@ -2077,7 +2103,7 @@ OUTPUT (strict JSON only, no markdown):
       - If user adds extra instructions, prioritize them over defaults.
       - Align script structure with this use case:
         ${executionProfile.label} -> ${executionProfile.planningLens}
-      - Keep total length under 180 words.
+      - Keep total length under ${promptWordLimit} words.
       - Output ONLY the refined prompt text.`,
                 preferredModel: 'analysis',
             });

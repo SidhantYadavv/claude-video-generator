@@ -9,6 +9,7 @@ import { estimateGenerationCredits } from '../utils/credits';
 import { getIntentModeLabel } from '../constants/intentModes';
 import {
     canProceedWithFirstFrame,
+    isSimpleAffirmative,
     isFirstFrameApprovalExpired,
     normalizeFirstFrameTimeoutMs,
     resolveFirstFrameDecisionIntent,
@@ -447,6 +448,20 @@ function Studio() {
         const hasFirstFrameDraft = firstFrameCandidates.length > 0 || isFirstFrameReference;
         const decisionIntent =
             options.firstFrameDecisionOverride || resolveFirstFrameDecisionIntent(inputPrompt);
+        const lastAgentPlanMessage = [...(currentChat?.messages || [])]
+            .reverse()
+            .find((message) => message?.type === 'agent_plan');
+        const firstFramePlanHint = [
+            String(activePlan?.content || ''),
+            String(lastAgentPlanMessage?.text || ''),
+            ...(Array.isArray(quickChips) ? quickChips.map((chip) => String(chip || '')) : []),
+        ]
+            .join('\n')
+            .toLowerCase();
+        const awaitingFirstFrameConfirmation =
+            !hasFirstFrameDraft &&
+            /nano\s*banana|first[-\s]?frame|reference frame/.test(firstFramePlanHint) &&
+            isSimpleAffirmative(inputPrompt);
         const approvalStatus = String(firstFrameApproval?.status || '').trim().toLowerCase();
         const approvalExpiresAt = firstFrameApproval?.expiresAt;
         const approvalExpired = isFirstFrameApprovalExpired(approvalExpiresAt, nowMs);
@@ -625,6 +640,7 @@ function Studio() {
                     hasReference: Boolean(referenceImage?.gcsUri || firstFrameCandidates.length > 0),
                     approvalStatus: firstFrameApproval?.status,
                     approvalExpiresAt: firstFrameApproval?.expiresAt,
+                    awaitingFirstFrameConfirmation,
                     nowMs,
                 });
                 if (shouldGenerateFirstFrame) {
@@ -1117,6 +1133,7 @@ function Studio() {
             hasReference: Boolean(referenceImage?.gcsUri || firstFrameCandidates.length > 0),
             approvalStatus: firstFrameApproval?.status,
             approvalExpiresAt: firstFrameApproval?.expiresAt,
+            awaitingFirstFrameConfirmation,
             nowMs,
         })) {
             setIsGenerating(true);

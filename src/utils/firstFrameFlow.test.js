@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   canProceedWithFirstFrame,
+  isSimpleAffirmative,
   resolveFirstFrameDecisionIntent,
   resolveFirstFrameVariantIntent,
   resolveNextApprovalStatus,
@@ -24,6 +25,30 @@ test('routes to first-frame generation for short affirmative reply', () => {
     hasReference: false,
   });
   assert.equal(result, true);
+});
+
+test('routes to first-frame generation for simple affirmative when confirmation is expected', () => {
+  const result = shouldRouteToFirstFrameGeneration({
+    value: 'continue',
+    hasReference: false,
+    awaitingFirstFrameConfirmation: true,
+  });
+  assert.equal(result, true);
+});
+
+test('does not route simple affirmative without first-frame confirmation context', () => {
+  const result = shouldRouteToFirstFrameGeneration({
+    value: 'continue',
+    hasReference: false,
+    awaitingFirstFrameConfirmation: false,
+  });
+  assert.equal(result, false);
+});
+
+test('matches simple affirmative intents', () => {
+  assert.equal(isSimpleAffirmative('yes'), true);
+  assert.equal(isSimpleAffirmative('go ahead'), true);
+  assert.equal(isSimpleAffirmative('skip first frame'), false);
 });
 
 test('does not route to first-frame generation for approve command', () => {

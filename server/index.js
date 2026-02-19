@@ -252,39 +252,170 @@ const normalizeImageModelCandidates = () => {
   ];
 };
 
-const findGeneratedImagePrediction = (value) => {
+const IMAGE_MIME_TYPE_PATTERN = /^image\/[a-z0-9.+-]+$/i;
+const BASE64_IMAGE_MIN_LENGTH = 128;
+
+const normalizeMimeTypeCandidate = (value = '') => {
+  const normalized = String(value || '').trim().toLowerCase();
+  if (!normalized) return '';
+  if (IMAGE_MIME_TYPE_PATTERN.test(normalized)) return normalized;
+  return '';
+};
+
+const decodePossibleBase64 = (value = '') => {
+  const trimmed = String(value || '').trim();
+  if (!trimmed || trimmed.length < BASE64_IMAGE_MIN_LENGTH) return '';
+  try {
+    const decoded = Buffer.from(trimmed, 'base64');
+    if (!decoded?.length) return '';
+    const reEncoded = decoded.toString('base64').replace(/=+$/, '');
+    const normalizedInput = trimmed.replace(/=+$/, '');
+    if (!reEncoded || reEncoded.length < BASE64_IMAGE_MIN_LENGTH) return '';
+    if (!normalizedInput.startsWith(reEncoded.slice(0, Math.min(24, reEncoded.length)))) return '';
+    return trimmed;
+  } catch {
+    return '';
+  }
+};
+
+const findFirstImageMimeTypeHint = (value) => {
+  if (!value) return '';
+  if (typeof value === 'string') {
+    return normalizeMimeTypeCandidate(value);
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findFirstImageMimeTypeHint(item);
+      if (found) return found;
+    }
+    return '';
+  }
+  if (typeof value !== 'object') return '';
+  const directKeys = ['mimeType', 'mime_type', 'contentType', 'content_type', 'type'];
+  for (const key of directKeys) {
+    const found = normalizeMimeTypeCandidate(value?.[key]);
+    if (found) return found;
+  }
+  for (const child of Object.values(value)) {
+    const found = findFirstImageMimeTypeHint(child);
+    if (found) return found;
+  }
+  return '';
+};
+
+const findGeneratedImagePrediction = (value, context = {}) => {
   if (!value) return null;
   if (Array.isArray(value)) {
     for (const item of value) {
-      const found = findGeneratedImagePrediction(item);
+      const found = findGeneratedImagePrediction(item, context);
       if (found) return found;
     }
     return null;
   }
   if (typeof value !== 'object') return null;
+
+  const inferredMimeType = findFirstImageMimeTypeHint(value) || context.mimeType || 'image/png';
+
   if (Array.isArray(value.predictions) && value.predictions.length > 0) {
     for (const prediction of value.predictions) {
-      const found = findGeneratedImagePrediction(prediction);
+      const found = findGeneratedImagePrediction(prediction, { mimeType: inferredMimeType });
       if (found) return found;
     }
   }
-  if (typeof value.bytesBase64Encoded === 'string' && value.bytesBase64Encoded.trim()) {
+
+  const directBase64 = decodePossibleBase64(value.bytesBase64Encoded || value.bytes_base64_encoded || '');
+  if (directBase64) {
     return {
-      bytesBase64Encoded: value.bytesBase64Encoded,
-      mimeType: String(value.mimeType || 'image/png').trim() || 'image/png',
+      bytesBase64Encoded: directBase64,
+      mimeType: inferredMimeType,
     };
   }
-  if (typeof value.gcsUri === 'string' && value.gcsUri.startsWith('gs://')) {
+
+  const directGcsUri = String(value.gcsUri || value.gcs_uri || '').trim();
+  if (directGcsUri.startsWith('gs://')) {
     return {
-      gcsUri: value.gcsUri,
-      mimeType: String(value.mimeType || 'image/png').trim() || 'image/png',
+      gcsUri: directGcsUri,
+      mimeType: inferredMimeType,
     };
   }
-  for (const child of Object.values(value)) {
-    const found = findGeneratedImagePrediction(child);
+
+  for (const [key, rawChild] of Object.entries(value)) {
+    const child = typeof rawChild === 'string' ? rawChild.trim() : rawChild;
+    if (typeof child === 'string') {
+      const normalizedKey = key.toLowerCase();
+      if (child.startsWith('gs://') && /(uri|path|location|storage|output)/.test(normalizedKey)) {
+        return {
+          gcsUri: child,
+          mimeType: inferredMimeType,
+        };
+      }
+      if (/(base64|b64|bytes|image)/.test(normalizedKey)) {
+        const candidate = decodePossibleBase64(child);
+        if (candidate) {
+          return {
+            bytesBase64Encoded: candidate,
+            mimeType: inferredMimeType,
+          };
+        }
+      }
+      continue;
+    }
+    const found = findGeneratedImagePrediction(child, { mimeType: inferredMimeType });
     if (found) return found;
   }
   return null;
+};
+
+const collectFirstFrameFailureHints = (value) => {
+  const hints = {
+    safety: [],
+    uris: [],
+    mimeTypes: [],
+    topLevelKeys: [],
+  };
+  const seenUris = new Set();
+  const seenMimeTypes = new Set();
+  const seenSafety = new Set();
+
+  const visit = (node, depth = 0) => {
+    if (!node || depth > 8) return;
+    if (typeof node === 'string') {
+      const trimmed = node.trim();
+      if (trimmed.startsWith('gs://') && !seenUris.has(trimmed)) {
+        seenUris.add(trimmed);
+        hints.uris.push(trimmed);
+      }
+      const mime = normalizeMimeTypeCandidate(trimmed);
+      if (mime && !seenMimeTypes.has(mime)) {
+        seenMimeTypes.add(mime);
+        hints.mimeTypes.push(mime);
+      }
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, depth + 1);
+      return;
+    }
+    if (typeof node !== 'object') return;
+    const keys = Object.keys(node);
+    if (depth === 0) {
+      hints.topLevelKeys = keys.slice(0, 20);
+    }
+    for (const [key, child] of Object.entries(node)) {
+      const normalizedKey = key.toLowerCase();
+      if (normalizedKey.includes('safety') || normalizedKey.includes('blocked') || normalizedKey.includes('filter')) {
+        const asText = typeof child === 'string' ? child.trim() : JSON.stringify(child).slice(0, 220);
+        if (asText && !seenSafety.has(asText)) {
+          seenSafety.add(asText);
+          hints.safety.push(asText);
+        }
+      }
+      visit(child, depth + 1);
+    }
+  };
+
+  visit(value, 0);
+  return hints;
 };
 
 const normalizeFirstFrameTemplateVariant = (value = '') => {
@@ -402,7 +533,13 @@ const generateFirstFrameImage = async ({
       const payload = await response.json();
       const prediction = findGeneratedImagePrediction(payload);
       if (!prediction) {
-        throw new Error('First-frame generation returned no image payload.');
+        const hints = collectFirstFrameFailureHints(payload);
+        throw new Error(
+          `First-frame generation returned no image payload. ` +
+          `Hints: topLevelKeys=${hints.topLevelKeys.join(',') || 'none'}; ` +
+          `uris=${hints.uris.length}; mimeTypes=${hints.mimeTypes.join(',') || 'none'}; ` +
+          `safety=${hints.safety.slice(0, 2).join(' | ') || 'none'}.`
+        );
       }
       return {
         ...prediction,

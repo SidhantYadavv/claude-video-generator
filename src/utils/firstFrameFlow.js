@@ -8,6 +8,7 @@ const APPROVE_PATTERN = /\b(approve|use this first frame|use first frame|use fra
 const REJECT_PATTERN = /\b(reject|reject both|no use|do not use|dont use|not this one)\b/i;
 const VARIANT_A_PATTERN = /\b(frame|variant)\s*a\b|\buse\s*a\b/i;
 const VARIANT_B_PATTERN = /\b(frame|variant)\s*b\b|\buse\s*b\b/i;
+const SIMPLE_AFFIRMATIVE_PATTERN = /^(yes|yep|yeah|sure|ok|okay|continue|go ahead|do it|sounds good|please do)$/i;
 
 export const DEFAULT_FIRST_FRAME_APPROVAL_TIMEOUT_MS = 3 * 60 * 1000;
 
@@ -20,14 +21,17 @@ export const normalizeFirstFrameTimeoutMs = (
   return Math.max(30 * 1000, Math.floor(parsed));
 };
 
-export const wantsFirstFrameGeneration = (value = '', hasReference = false) => {
+export const wantsFirstFrameGeneration = (value = '') => {
   const text = String(value || '').trim().toLowerCase();
   if (!text) return false;
   if (YES_FIRST_FRAME_PATTERN.test(text)) return true;
   if (GENERATE_WITH_FRAME_PATTERN.test(text) || EXPLICIT_NANO_PATTERN.test(text)) return true;
-  if (!hasReference && QUICK_CHIP_PATTERN.test(text)) return true;
+  if (QUICK_CHIP_PATTERN.test(text)) return true;
   return false;
 };
+
+export const isSimpleAffirmative = (value = '') =>
+  SIMPLE_AFFIRMATIVE_PATTERN.test(String(value || '').trim().toLowerCase());
 
 export const resolveFirstFrameDecisionIntent = (value = '') => {
   const text = String(value || '').trim().toLowerCase();
@@ -72,6 +76,7 @@ export const shouldRouteToFirstFrameGeneration = ({
   hasReference = false,
   approvalStatus = '',
   approvalExpiresAt = '',
+  awaitingFirstFrameConfirmation = false,
   nowMs = Date.now(),
 }) => {
   const decision = resolveFirstFrameDecisionIntent(value);
@@ -79,7 +84,8 @@ export const shouldRouteToFirstFrameGeneration = ({
   if (decision !== 'unknown') return false;
   const status = String(approvalStatus || '').trim().toLowerCase();
   if (status === 'pending' && !isFirstFrameApprovalExpired(approvalExpiresAt, nowMs)) return false;
-  return wantsFirstFrameGeneration(value, hasReference);
+  if (!hasReference && awaitingFirstFrameConfirmation && isSimpleAffirmative(value)) return true;
+  return wantsFirstFrameGeneration(value);
 };
 
 export const shouldBlockRenderPendingApproval = ({

@@ -3,6 +3,10 @@ import { INTENT_MODE_OPTIONS, getIntentModeLabel } from '../constants/intentMode
 
 const BottomBar = ({
     prompt, setPrompt,
+    agentMode = 'quick',
+    onAgentModeChange,
+    competitorSearch = false,
+    setCompetitorSearch,
     intentHint, setIntentHint,
     model, setModel,
     ratio, setRatio,
@@ -11,7 +15,6 @@ const BottomBar = ({
     stitchTransition, setStitchTransition,
     resolution, setResolution,
     watermark, setWatermark,
-    voiceStyle = 'studio', setVoiceStyle,
     isGenerating, onGenerate,
     skills = [],
     selectedSkillIds = [],
@@ -31,6 +34,7 @@ const BottomBar = ({
     ];
     const selectedModel = modelOptions.find((item) => item.value === model) || modelOptions[0];
     const selectedIntentLabel = getIntentModeLabel(intentHint);
+    const normalizedAgentMode = String(agentMode || 'quick').trim().toLowerCase() === 'pro' ? 'pro' : 'quick';
 
     const openSettings = () => {
         if (timeoutRef.current) clearTimeout(timeoutRef.current);
@@ -103,6 +107,34 @@ const BottomBar = ({
                                     <div className="bg-brand-panel border border-gray-700 rounded-xl shadow-xl p-4 text-brand-text relative">
                                         <div className="space-y-4">
                                             <div>
+                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Agent Tier</label>
+                                                <div className="grid grid-cols-2 gap-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => onAgentModeChange && onAgentModeChange('quick')}
+                                                        className={`rounded border px-2 py-1.5 text-xs transition-colors ${
+                                                            normalizedAgentMode === 'quick'
+                                                                ? 'border-slate-300/55 bg-slate-200 text-black'
+                                                                : 'border-gray-700 bg-brand-dark text-gray-200 hover:bg-gray-800'
+                                                        }`}
+                                                    >
+                                                        Quick
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => onAgentModeChange && onAgentModeChange('pro')}
+                                                        title="Switch to Pro Agent"
+                                                        className={`rounded border px-2 py-1.5 text-xs transition-colors ${
+                                                            normalizedAgentMode === 'pro'
+                                                                ? 'border-emerald-300/60 bg-emerald-300 text-black'
+                                                                : 'border-emerald-400/35 bg-brand-dark text-emerald-100 hover:bg-emerald-900/25'
+                                                        }`}
+                                                    >
+                                                        Pro
+                                                    </button>
+                                                </div>
+                                            </div>
+                                            <div>
                                                 <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Generation Mode</label>
                                                 <select
                                                     value={intentHint || 'auto'}
@@ -116,19 +148,25 @@ const BottomBar = ({
                                                     ))}
                                                 </select>
                                             </div>
+                                            {normalizedAgentMode === 'pro' && (
+                                                <div>
+                                                    <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Pro Research</label>
+                                                    <label className="flex items-center justify-between rounded border border-gray-700 bg-brand-dark px-2 py-2 text-xs text-gray-200">
+                                                        <span>Search competitors</span>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={Boolean(competitorSearch)}
+                                                            onChange={(event) => setCompetitorSearch && setCompetitorSearch(Boolean(event.target.checked))}
+                                                            className="h-4 w-4 accent-brand-accent"
+                                                        />
+                                                    </label>
+                                                </div>
+                                            )}
                                             <div>
-                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Voice Style</label>
-                                                <select
-                                                    value={voiceStyle || 'studio'}
-                                                    onChange={(event) => setVoiceStyle && setVoiceStyle(event.target.value)}
-                                                    className="w-full bg-brand-dark border border-gray-600 rounded p-1.5 text-xs text-white outline-none"
-                                                >
-                                                    <option value="studio">Studio</option>
-                                                    <option value="natural">Natural</option>
-                                                    <option value="calm">Calm</option>
-                                                    <option value="energetic">Energetic</option>
-                                                    <option value="authoritative">Authoritative</option>
-                                                </select>
+                                                <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Voice Quality</label>
+                                                <div className="w-full rounded border border-emerald-300/35 bg-emerald-950/35 px-2 py-2 text-xs text-emerald-100">
+                                                    Studio quality (locked)
+                                                </div>
                                             </div>
                                             {/* Model */}
                                             <div>
@@ -309,7 +347,7 @@ const BottomBar = ({
                 <span className="mx-2">•</span>
                 <span>{selectedIntentLabel}</span>
                 <span className="mx-2">•</span>
-                <span>{voiceStyle}</span>
+                <span>studio voice</span>
             </div>
         </div>
     );

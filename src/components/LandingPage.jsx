@@ -39,7 +39,7 @@ const LandingPage = () => {
                     <button onClick={() => navigate('/')} className="flex items-center gap-2">
                         <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-cyan-400 to-indigo-500" />
                         <div className="text-left">
-                            <p className="text-sm font-semibold tracking-wide text-cyan-100">Modiva Studio</p>
+                            <p className="text-sm font-semibold tracking-wide text-cyan-100">Clawd Video</p>
                             <p className="text-[11px] text-slate-300">AI Video Generator</p>
                         </div>
                     </button>

@@ -1,17 +1,23 @@
 import React, { useEffect, useRef } from 'react';
 
+const parseBulletList = (text = '') =>
+    String(text || '')
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => /^[-*•]\s+/.test(line))
+        .map((line) => line.replace(/^[-*•]\s+/, '').trim())
+        .filter(Boolean);
+
 const parseAgentPlanSections = (text = '') => {
     const raw = String(text || '');
-    const planMatch = raw.match(/\*\*Plan\*\*:\s*([\s\S]*?)(?=\n+\s*\*\*Question\*\*:|\n+\s*\*\*Research\*\*:|$)/i);
+    const planMatch = raw.match(/\*\*Plan\*\*:\s*([\s\S]*?)(?=\n+\s*\*\*(Build Process|Collection|Question|Research)\*\*:|$)/i);
+    const buildProcessMatch = raw.match(/\*\*Build Process\*\*:\s*([\s\S]*?)(?=\n+\s*\*\*(Collection|Question|Research)\*\*:|$)/i);
+    const collectionMatch = raw.match(/\*\*Collection\*\*:\s*([\s\S]*?)(?=\n+\s*\*\*(Question|Research)\*\*:|$)/i);
     const questionMatch = raw.match(/\*\*Question\*\*:\s*([\s\S]*?)(?=\n+\s*\*\*Research\*\*:|$)/i);
     const researchMatch = raw.match(/\*\*Research\*\*:\s*([\s\S]*)$/i);
 
     const questionText = (questionMatch?.[1] || '').trim();
-    const extractedList = questionText
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => /^[-*•]\s+/.test(line))
-        .map((line) => line.replace(/^[-*•]\s+/, '').trim());
+    const extractedList = parseBulletList(questionText);
     const inlineList = extractedList.length === 0
         ? questionText
             .replace(/^Please pick these details so I can generate the right video:\s*/i, '')
@@ -32,6 +38,8 @@ const parseAgentPlanSections = (text = '') => {
 
     return {
         plan: (planMatch?.[1] || raw).trim(),
+        buildProcessItems: parseBulletList(buildProcessMatch?.[1] || ''),
+        collectionItems: parseBulletList(collectionMatch?.[1] || ''),
         questionLead: lead,
         questionItems: dedupedItems,
         research: (researchMatch?.[1] || '').trim(),
@@ -62,6 +70,13 @@ const errorCategoryHelp = {
     validation: 'Input is invalid (prompt, image, or parameters).',
     timeout: 'Generation timed out. Retry with a shorter prompt.',
     unknown: 'Unexpected error. Retry and check backend logs.',
+};
+
+const formatCardDate = (value = '') => {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleDateString();
 };
 
 const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = false, onRateVideo, onVideoAction, onCreateVariant, onRegenerateShot }) => {
@@ -121,10 +136,39 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                     // 1. AGENT PLAN (Text)
                     if (msg.type === 'agent_plan') {
                         const parsed = parseAgentPlanSections(msg.text);
+                        const buildProcessItems = Array.isArray(msg?.buildProcess) && msg.buildProcess.length > 0
+                            ? msg.buildProcess.map((item) => String(item || '').trim()).filter(Boolean)
+                            : parsed.buildProcessItems;
+                        const collectionItems = Array.isArray(msg?.collectionItems) && msg.collectionItems.length > 0
+                            ? msg.collectionItems
+                                .map((item) => item && typeof item === 'object' ? item : null)
+                                .filter(Boolean)
+                            : parsed.collectionItems.map((item, idx) => ({
+                                rank: idx + 1,
+                                title: item,
+                                domain: '',
+                                reason: '',
+                                style_tags: [],
+                                url: '',
+                            }));
                         const grounding = msg?.grounding && typeof msg.grounding === 'object' ? msg.grounding : null;
                         const groundingSources = Array.isArray(grounding?.sources)
                             ? grounding.sources.filter((item) => typeof item === 'string' && item.trim())
                             : [];
+                        const competitorSources = Array.isArray(grounding?.competitorSources)
+                            ? grounding.competitorSources.filter((item) => typeof item === 'string' && item.trim())
+                            : [];
+                        const adLibrarySources = Array.isArray(grounding?.adLibrarySources)
+                            ? grounding.adLibrarySources.filter((item) => typeof item === 'string' && item.trim())
+                            : [];
+                        const adCards = Array.isArray(grounding?.adCards)
+                            ? grounding.adCards.filter((item) => item && typeof item === 'object')
+                            : [];
+                        const competitorSourceSet = new Set(competitorSources);
+                        const adLibrarySourceSet = new Set(adLibrarySources);
+                        const primarySources = groundingSources.filter(
+                            (source) => !competitorSourceSet.has(source) && !adLibrarySourceSet.has(source)
+                        );
                         const blockedSources = Array.isArray(grounding?.blockedSources)
                             ? grounding.blockedSources.filter((item) => typeof item === 'string' && item.trim())
                             : [];
@@ -203,6 +247,56 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                 {parsed.plan}
                                             </p>
                                         </div>
+                                        {buildProcessItems.length > 0 && (
+                                            <div className="rounded-xl border border-amber-400/20 bg-amber-950/20 p-4">
+                                                <p className="text-[11px] uppercase tracking-wider text-amber-200/90 font-semibold mb-2">Build Process</p>
+                                                <ol className="list-decimal pl-5 space-y-1.5">
+                                                    {buildProcessItems.map((item, idx) => (
+                                                        <li key={`${msg.id}-bp-${idx}`} className="text-amber-100 text-sm leading-6">
+                                                            {item}
+                                                        </li>
+                                                    ))}
+                                                </ol>
+                                            </div>
+                                        )}
+                                        {collectionItems.length > 0 && (
+                                            <div className="rounded-xl border border-fuchsia-400/20 bg-fuchsia-950/20 p-4">
+                                                <p className="text-[11px] uppercase tracking-wider text-fuchsia-200/90 font-semibold mb-2">Collection</p>
+                                                <div className="space-y-2">
+                                                    {collectionItems.map((item, idx) => (
+                                                        <div key={`${msg.id}-collection-${idx}`} className="rounded-lg border border-fuchsia-300/20 bg-black/20 p-2.5">
+                                                            <p className="text-fuchsia-100 text-sm font-medium">
+                                                                {item?.title || `Reference ${idx + 1}`}
+                                                            </p>
+                                                            {(item?.domain || item?.reason) && (
+                                                                <p className="text-fuchsia-100/80 text-xs mt-1">
+                                                                    {[item?.domain, item?.reason].filter(Boolean).join(' - ')}
+                                                                </p>
+                                                            )}
+                                                            {Array.isArray(item?.style_tags) && item.style_tags.length > 0 && (
+                                                                <div className="mt-1 flex flex-wrap gap-1">
+                                                                    {item.style_tags.map((tag) => (
+                                                                        <span key={`${msg.id}-collection-${idx}-${tag}`} className="rounded-full border border-fuchsia-300/35 bg-fuchsia-500/10 px-2 py-0.5 text-[10px] text-fuchsia-100">
+                                                                            {tag}
+                                                                        </span>
+                                                                    ))}
+                                                                </div>
+                                                            )}
+                                                            {item?.url && (
+                                                                <a
+                                                                    href={item.url}
+                                                                    target="_blank"
+                                                                    rel="noreferrer"
+                                                                    className="mt-1 inline-block text-xs text-fuchsia-200 underline decoration-fuchsia-400/60 hover:text-fuchsia-100 break-all"
+                                                                >
+                                                                    {item.url}
+                                                                </a>
+                                                            )}
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
                                         {(parsed.questionLead || parsed.questionItems.length > 0) && (
                                             <div className="rounded-xl border border-sky-400/20 bg-sky-950/25 p-4">
                                                 <p className="text-[11px] uppercase tracking-wider text-sky-300/90 font-semibold mb-2">Questions</p>
@@ -226,12 +320,22 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                 <p className="text-violet-100 text-sm leading-6">{parsed.research}</p>
                                             </div>
                                         )}
-                                        {(grounding?.used || groundingSources.length > 0 || blockedSources.length > 0) && (
+                                        {(grounding?.used || groundingSources.length > 0 || competitorSources.length > 0 || adLibrarySources.length > 0 || adCards.length > 0 || blockedSources.length > 0) && (
                                             <div className="rounded-xl border border-cyan-400/20 bg-cyan-950/20 p-4">
                                                 <p className="text-[11px] uppercase tracking-wider text-cyan-300/90 font-semibold mb-2">Grounded Sources</p>
                                                 {grounding?.query && (
                                                     <p className="text-cyan-100/90 text-xs mb-2">
                                                         Query: {grounding.query}
+                                                    </p>
+                                                )}
+                                                {grounding?.competitorQuery && (
+                                                    <p className="text-cyan-100/90 text-xs mb-2">
+                                                        Competitor Query: {grounding.competitorQuery}
+                                                    </p>
+                                                )}
+                                                {grounding?.adLibraryQuery && (
+                                                    <p className="text-cyan-100/90 text-xs mb-2">
+                                                        Ad Library Query: {grounding.adLibraryQuery}
                                                     </p>
                                                 )}
                                                 <div className="flex flex-wrap gap-1.5 mb-2">
@@ -250,7 +354,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                     )}
                                                 </div>
                                                 <ul className="list-disc pl-5 space-y-1.5">
-                                                    {groundingSources.map((source, sourceIndex) => (
+                                                    {primarySources.map((source, sourceIndex) => (
                                                         <li key={`${msg.id}-src-${sourceIndex}`} className="text-cyan-100 text-xs leading-5 break-all">
                                                             <span className="mr-2 inline-block rounded border border-cyan-300/30 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] text-cyan-100">
                                                                 {(() => {
@@ -275,6 +379,104 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                         </li>
                                                     ))}
                                                 </ul>
+                                                {competitorSources.length > 0 && (
+                                                    <div className="mt-3 rounded-lg border border-sky-300/25 bg-sky-950/25 p-2.5">
+                                                        <p className="text-[10px] uppercase tracking-wide text-sky-100 mb-1">Competitor Sources</p>
+                                                        <ul className="list-disc pl-4 space-y-1">
+                                                            {competitorSources.map((source, sourceIndex) => (
+                                                                <li key={`${msg.id}-competitor-src-${sourceIndex}`} className="text-[11px] text-sky-100 break-all">
+                                                                    <a
+                                                                        href={source}
+                                                                        target="_blank"
+                                                                        rel="noreferrer"
+                                                                        className="underline decoration-sky-400/60 hover:text-sky-200"
+                                                                    >
+                                                                        {source}
+                                                                    </a>
+                                                                </li>
+                                                            ))}
+                                                        </ul>
+                                                    </div>
+                                                )}
+                                                {adLibrarySources.length > 0 && (
+                                                    <div className="mt-3 rounded-lg border border-emerald-300/25 bg-emerald-950/25 p-2.5">
+                                                        <p className="text-[10px] uppercase tracking-wide text-emerald-100 mb-1">Ad Library Matches (Google / Meta)</p>
+                                                        <ul className="list-disc pl-4 space-y-1">
+                                                            {adLibrarySources.map((source, sourceIndex) => (
+                                                                <li key={`${msg.id}-ad-library-src-${sourceIndex}`} className="text-[11px] text-emerald-100 break-all">
+                                                                    <a
+                                                                        href={source}
+                                                                        target="_blank"
+                                                                        rel="noreferrer"
+                                                                        className="underline decoration-emerald-400/60 hover:text-emerald-200"
+                                                                    >
+                                                                        {source}
+                                                                    </a>
+                                                                </li>
+                                                            ))}
+                                                        </ul>
+                                                    </div>
+                                                )}
+                                                {adCards.length > 0 && (
+                                                    <div className="mt-3 rounded-lg border border-emerald-300/25 bg-emerald-950/20 p-3">
+                                                        <p className="text-[10px] uppercase tracking-wide text-emerald-100 mb-2">Ad Creative Cards</p>
+                                                        <div className="space-y-2">
+                                                            {adCards.map((card, cardIndex) => (
+                                                                <div key={`${msg.id}-ad-card-${card.id || cardIndex}`} className="rounded-md border border-emerald-300/20 bg-black/20 p-2.5">
+                                                                    <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                                                                        <span className="rounded-full border border-emerald-300/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] uppercase text-emerald-100">
+                                                                            {card.platform || 'unknown'}
+                                                                        </span>
+                                                                        {card.format && (
+                                                                            <span className="rounded-full border border-cyan-300/35 bg-cyan-500/10 px-2 py-0.5 text-[10px] text-cyan-100">
+                                                                                {card.format}
+                                                                            </span>
+                                                                        )}
+                                                                        {(card.firstShownAt || card.lastShownAt) && (
+                                                                            <span className="text-[10px] text-emerald-100/80">
+                                                                                {`${formatCardDate(card.firstShownAt) || 'N/A'} - ${formatCardDate(card.lastShownAt) || 'Now'}`}
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                    {card.advertiser && (
+                                                                        <p className="text-[12px] font-semibold text-emerald-50">{card.advertiser}</p>
+                                                                    )}
+                                                                    {card.headline && (
+                                                                        <p className="text-[12px] text-emerald-100 mt-1">{card.headline}</p>
+                                                                    )}
+                                                                    {card.body && (
+                                                                        <p className="text-[11px] text-emerald-100/85 mt-1">{card.body}</p>
+                                                                    )}
+                                                                    {card.cta && (
+                                                                        <p className="text-[11px] text-emerald-200 mt-1">CTA: {card.cta}</p>
+                                                                    )}
+                                                                    <div className="mt-1.5 flex flex-wrap gap-2">
+                                                                        {card.detailsUrl && (
+                                                                            <a
+                                                                                href={card.detailsUrl}
+                                                                                target="_blank"
+                                                                                rel="noreferrer"
+                                                                                className="text-[11px] underline decoration-emerald-300/60 text-emerald-100 hover:text-emerald-50 break-all"
+                                                                            >
+                                                                                Ad details
+                                                                            </a>
+                                                                        )}
+                                                                        {card.landingPageUrl && (
+                                                                            <a
+                                                                                href={card.landingPageUrl}
+                                                                                target="_blank"
+                                                                                rel="noreferrer"
+                                                                                className="text-[11px] underline decoration-cyan-300/60 text-cyan-100 hover:text-cyan-50 break-all"
+                                                                            >
+                                                                                Landing page
+                                                                            </a>
+                                                                        )}
+                                                                    </div>
+                                                                </div>
+                                                            ))}
+                                                        </div>
+                                                    </div>
+                                                )}
                                                 {blockedSources.length > 0 && (
                                                     <div className="mt-3 rounded-lg border border-amber-300/25 bg-amber-950/25 p-2.5">
                                                         <p className="text-[10px] uppercase tracking-wide text-amber-200 mb-1">Blocked Low-Trust Sources</p>

@@ -34,6 +34,9 @@ export const generateVideo = async ({
     userResponse, // New param
     previousPlan, // New param
     intentHint,
+    agentMode,
+    competitorSearch,
+    competitorQuery,
     conversationId,
     previewOnly,
     refinedPrompt,
@@ -67,6 +70,9 @@ export const generateVideo = async ({
                 userResponse,
                 previousPlan,
                 intentHint,
+                agentMode,
+                competitorSearch,
+                competitorQuery,
                 conversationId,
                 previewOnly,
                 refinedPrompt,

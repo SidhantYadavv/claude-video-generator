@@ -194,9 +194,46 @@ const stripeConfigError = !stripeSecretKey
   : hasValidStripeSecretKey
     ? ''
     : 'Invalid STRIPE_SECRET_KEY format. Expected sk_test_... or sk_live_...';
+const PRO_AGENT_BLOCKED_EMAIL_DOMAINS = new Set(['gmail.com', 'hotmail.com', 'apple.com']);
 
 const formatTimestamp = (value) =>
   new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+const normalizeAgentMode = (value = '') =>
+  String(value || '').trim().toLowerCase() === 'pro' ? 'pro' : 'quick';
+
+const toBoolean = (value) => {
+  if (typeof value === 'boolean') return value;
+  const normalized = String(value || '').trim().toLowerCase();
+  return normalized === 'true' || normalized === '1' || normalized === 'yes';
+};
+
+const extractEmailDomain = (value = '') => {
+  const normalized = String(value || '').trim().toLowerCase();
+  const atIndex = normalized.lastIndexOf('@');
+  if (atIndex < 0 || atIndex === normalized.length - 1) return '';
+  return normalized.slice(atIndex + 1).replace(/^www\./, '');
+};
+
+const isBlockedProfessionalDomain = (domain = '') => {
+  if (!domain) return true;
+  if (PRO_AGENT_BLOCKED_EMAIL_DOMAINS.has(domain)) return true;
+  for (const blockedDomain of PRO_AGENT_BLOCKED_EMAIL_DOMAINS) {
+    if (domain.endsWith(`.${blockedDomain}`)) return true;
+  }
+  return false;
+};
+
+const isProfessionalEmail = (email = '') => {
+  const domain = extractEmailDomain(email);
+  if (!domain) return false;
+  return !isBlockedProfessionalDomain(domain);
+};
+
+const resolveEffectiveAgentMode = ({ email = '' }) => {
+  if (isProfessionalEmail(email)) return 'pro';
+  return 'quick';
+};
 
 const parseGcsUri = (videoUri) => {
   if (!videoUri || !videoUri.startsWith('gs://')) return null;
@@ -2129,7 +2166,17 @@ app.post('/api/bootstrap', requireApiAuth, async (req, res) => {
       return;
     }
     await syncAuthenticatedUser(userId);
-    res.json({ ok: true });
+    const user = await getUserByClerkId({ clerkUserId: userId });
+    const email = String(user?.email || '').trim().toLowerCase();
+    const professional = isProfessionalEmail(email);
+    const recommendedAgentMode = professional ? 'pro' : 'quick';
+    res.json({
+      ok: true,
+      email,
+      isProfessionalEmail: professional,
+      recommendedAgentMode,
+      recommendedRoute: recommendedAgentMode === 'pro' ? '/create/pro' : '/create',
+    });
   } catch (error) {
     console.error('Bootstrap Error:', error);
     res.status(500).send(error instanceof Error ? error.message : 'Failed to bootstrap user');
@@ -2710,6 +2757,9 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
     watermark,
     skillIds,
     intentHint,
+    agentMode: rawAgentMode,
+    competitorSearch: rawCompetitorSearch,
+    competitorQuery: rawCompetitorQuery,
     voiceStyle,
     referenceImageUri: rawReferenceImageUri,
     referenceImageMimeType: rawReferenceImageMimeType,
@@ -2719,6 +2769,17 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
 
   const referenceImageUri = String(rawReferenceImageUri || '').trim();
   const referenceImageMimeType = String(rawReferenceImageMimeType || '').trim();
+  const requestedAgentMode = normalizeAgentMode(rawAgentMode);
+  const hasExplicitAgentModePreference =
+    rawAgentMode !== undefined &&
+    rawAgentMode !== null &&
+    String(rawAgentMode).trim() !== '';
+  const requestedCompetitorSearch = toBoolean(rawCompetitorSearch);
+  const hasExplicitCompetitorSearchPreference =
+    rawCompetitorSearch !== undefined &&
+    rawCompetitorSearch !== null &&
+    String(rawCompetitorSearch).trim() !== '';
+  const requestedCompetitorQuery = String(rawCompetitorQuery || '').trim();
 
   if (!prompt || typeof prompt !== 'string') {
     res.status(400).send('Missing prompt.');
@@ -2752,6 +2813,11 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
   const { userId } = getAuth(req);
   let requestId = null;
   let allowance = null;
+  let userEmail = '';
+  let professionalEmail = false;
+  let effectiveAgentMode = requestedAgentMode;
+  let effectiveCompetitorSearch = false;
+  let effectiveCompetitorQuery = requestedCompetitorQuery;
   const estimatedCredits = estimateGenerationCredits({
     durationSeconds,
     model: veoModelId,
@@ -2762,6 +2828,31 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
   try {
     if (userId) {
       await syncAuthenticatedUser(userId);
+      const user = await getUserByClerkId({ clerkUserId: userId });
+      userEmail = String(user?.email || '').trim().toLowerCase();
+      professionalEmail = isProfessionalEmail(userEmail);
+      const defaultAgentMode = resolveEffectiveAgentMode({
+        email: userEmail,
+      });
+      effectiveAgentMode = hasExplicitAgentModePreference ? requestedAgentMode : defaultAgentMode;
+      if (effectiveAgentMode === 'pro') {
+        if (requestedCompetitorQuery) {
+          effectiveCompetitorSearch = true;
+        } else if (hasExplicitCompetitorSearchPreference) {
+          effectiveCompetitorSearch = Boolean(requestedCompetitorSearch);
+        } else {
+          effectiveCompetitorSearch = true;
+        }
+      } else {
+        effectiveCompetitorSearch = false;
+      }
+      if (!effectiveCompetitorSearch) {
+        effectiveCompetitorQuery = '';
+      }
+    } else {
+      effectiveAgentMode = 'quick';
+      effectiveCompetitorSearch = false;
+      effectiveCompetitorQuery = '';
     }
 
     const shouldEnforceUsageLimit =
@@ -2865,6 +2956,9 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       watermark,
       skillContext: combinedSkillContext,
       intentHint,
+      agentMode: effectiveAgentMode,
+      competitorSearch: effectiveCompetitorSearch,
+      competitorQuery: effectiveCompetitorQuery,
       voiceStyle,
       referenceImageUri,
       referenceImageMimeType,
@@ -2910,13 +3004,28 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         intentFamily: result?.metadata?.intent_family || 'general',
         researchMode: result?.metadata?.research_mode || 'standard',
         voiceStyle: result?.metadata?.voice_style || 'studio',
+        agentMode: result?.metadata?.agent_mode || effectiveAgentMode,
+        isProfessionalEmail: professionalEmail,
+        buildProcess: Array.isArray(result?.metadata?.build_process) ? result.metadata.build_process : [],
+        collectionItems: Array.isArray(result?.metadata?.collection_items) ? result.metadata.collection_items : [],
         model: veoModelId,
         modelAutoUpgradedForAudio,
         missingFields: Array.isArray(result?.metadata?.missing_fields) ? result.metadata.missing_fields : [],
         grounding: {
           used: Boolean(result?.metadata?.grounding_used),
           query: result?.metadata?.grounding_query || '',
+          competitorQuery: result?.metadata?.grounding_competitor_query || '',
+          adLibraryQuery: result?.metadata?.grounding_ad_library_query || '',
           sources: Array.isArray(result?.metadata?.grounding_sources) ? result.metadata.grounding_sources : [],
+          competitorSources: Array.isArray(result?.metadata?.grounding_competitor_sources)
+            ? result.metadata.grounding_competitor_sources
+            : [],
+          adLibrarySources: Array.isArray(result?.metadata?.grounding_ad_library_sources)
+            ? result.metadata.grounding_ad_library_sources
+            : [],
+          adCards: Array.isArray(result?.metadata?.grounding_ad_cards)
+            ? result.metadata.grounding_ad_cards
+            : [],
           blockedSources: Array.isArray(result?.metadata?.grounding_blocked_sources)
             ? result.metadata.grounding_blocked_sources
             : [],
@@ -2960,6 +3069,8 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         content: result.content || '',
         thinking: result?.metadata?.thinking_line || 'Answered directly.',
         chips: Array.isArray(result?.metadata?.chips) ? result.metadata.chips : [],
+        agentMode: result?.metadata?.agent_mode || effectiveAgentMode,
+        isProfessionalEmail: professionalEmail,
         requestId,
       });
       return;
@@ -2975,12 +3086,26 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         intentFamily: result?.metadata?.intent_family || 'general',
         researchMode: result?.metadata?.research_mode || 'standard',
         voiceStyle: result?.metadata?.voice_style || 'studio',
+        agentMode: result?.metadata?.agent_mode || effectiveAgentMode,
+        isProfessionalEmail: professionalEmail,
+        collectionItems: Array.isArray(result?.metadata?.collection_items) ? result.metadata.collection_items : [],
         model: veoModelId,
         modelAutoUpgradedForAudio,
         grounding: {
           used: Boolean(result?.metadata?.grounding_used),
           query: result?.metadata?.grounding_query || '',
+          competitorQuery: result?.metadata?.grounding_competitor_query || '',
+          adLibraryQuery: result?.metadata?.grounding_ad_library_query || '',
           sources: Array.isArray(result?.metadata?.grounding_sources) ? result.metadata.grounding_sources : [],
+          competitorSources: Array.isArray(result?.metadata?.grounding_competitor_sources)
+            ? result.metadata.grounding_competitor_sources
+            : [],
+          adLibrarySources: Array.isArray(result?.metadata?.grounding_ad_library_sources)
+            ? result.metadata.grounding_ad_library_sources
+            : [],
+          adCards: Array.isArray(result?.metadata?.grounding_ad_cards)
+            ? result.metadata.grounding_ad_cards
+            : [],
           blockedSources: Array.isArray(result?.metadata?.grounding_blocked_sources)
             ? result.metadata.grounding_blocked_sources
             : [],
@@ -3070,6 +3195,8 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
           intentFamily: result?.metadata?.intent_family || 'general',
           researchMode: result?.metadata?.research_mode || 'standard',
           voiceStyle: result?.metadata?.voice_style || 'studio',
+          agentMode: result?.metadata?.agent_mode || effectiveAgentMode,
+          isProfessionalEmail: professionalEmail,
           model: veoModelId,
           modelAutoUpgradedForAudio,
         });

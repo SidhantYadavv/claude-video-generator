@@ -191,10 +191,13 @@ const computeSourceQualityScore = ({ title = '', snippet = '', trust = 'unknown'
     return Number(Math.min(1, trustWeight + snippetBoost + titleBoost).toFixed(4));
 };
 
-const summarizeGroundingResults = (results = []) => {
+const summarizeGroundingResults = (results = [], { preferAdLibraryTrust = false } = {}) => {
     const enriched = (Array.isArray(results) ? results : []).map((item) => {
         const domain = extractDomainFromUrl(item?.url || '');
-        const trust = classifySourceTrust(domain);
+        let trust = classifySourceTrust(domain);
+        if (preferAdLibraryTrust && isAdLibraryUrl(item?.url || '') && trust === 'low') {
+            trust = 'medium';
+        }
         const qualityScore = computeSourceQualityScore({
             title: item?.title || '',
             snippet: item?.snippet || '',
@@ -435,6 +438,43 @@ const groundedSearch = async (query, maxResults = 4) => {
         console.warn('[Agent] Grounded search failed:', error instanceof Error ? error.message : String(error));
         return [];
     }
+};
+
+const collectAdLibraryGrounding = async ({ enabled = false, seedQuery = '' }) => {
+    const normalizedSeed = String(seedQuery || '').trim();
+    const empty = {
+        allSources: [],
+        trustedSources: [],
+        blockedSources: [],
+        uniqueTrustedDomains: 0,
+        minimumDomainsMet: false,
+        overallQualityScore: 0,
+        confidence: 0,
+        groundedUsed: false,
+        contextBlock: '',
+        query: '',
+    };
+    if (!enabled || !normalizedSeed) return empty;
+
+    const adLibraryQueries = buildAdLibrarySearchQueries(normalizedSeed);
+    if (adLibraryQueries.length === 0) return empty;
+
+    const rawResults = [];
+    for (const adQuery of adLibraryQueries) {
+        const results = await groundedSearch(adQuery, 6);
+        rawResults.push(...(Array.isArray(results) ? results : []));
+    }
+    const filtered = rawResults.filter((item) => {
+        const url = String(item?.url || '').trim();
+        if (!url) return false;
+        return isAdLibraryUrl(url) || hasAdLibraryDomainHint(url);
+    });
+    const summary = summarizeGroundingResults(filtered, { preferAdLibraryTrust: true });
+    return {
+        ...summary,
+        contextBlock: buildGroundingContext(summary.trustedSources),
+        query: adLibraryQueries.join(' | '),
+    };
 };
 
 const findPredictionPayload = (value) => {
@@ -1011,8 +1051,539 @@ const shouldUseBusinessIntroTemplate = ({
     return BUSINESS_TEMPLATE_TRIGGER_PATTERN.test(combinedText);
 };
 
-const MAX_CLARIFICATION_QUESTIONS = 2;
+const MAX_CLARIFICATION_QUESTIONS_QUICK = 2;
+const MAX_CLARIFICATION_QUESTIONS_PRO = 4;
+const MAX_CLARIFICATION_TURNS_QUICK = 1;
+const MAX_CLARIFICATION_TURNS_PRO = 3;
+const COMPETITOR_REQUEST_PATTERN = /\b(competitor|competitive|alternatives?|vs\.?|versus|benchmark|market leaders?)\b/i;
+const AD_LIBRARY_DOMAIN_HINTS = new Set([
+    'facebook.com',
+    'adstransparency.google.com',
+]);
+const COMPETITOR_SEARCH_USE_CASES = new Set([
+    'product_marketing',
+    'performance_ads',
+    'promotional_offer',
+    'ecommerce_listing',
+    'real_estate_listing',
+    'app_saas_demo',
+    'corporate_explainer',
+    'testimonial_case_study',
+    'financial_services',
+    'restaurant_hospitality',
+    'automotive_showcase',
+    'fashion_beauty',
+    'ugc_creator',
+]);
 const JUST_GENERATE_PATTERN = /\bjust\s+generate\b/i;
+
+const isMetaAdLibraryUrl = (value = '') => {
+    const url = String(value || '').toLowerCase();
+    const domain = extractDomainFromUrl(url);
+    if (domain !== 'facebook.com') return false;
+    return url.includes('/ads/library');
+};
+
+const isGoogleAdsTransparencyUrl = (value = '') =>
+    extractDomainFromUrl(value) === 'adstransparency.google.com';
+
+const hasAdLibraryDomainHint = (value = '') =>
+    AD_LIBRARY_DOMAIN_HINTS.has(extractDomainFromUrl(value));
+
+const isAdLibraryUrl = (value = '') =>
+    isMetaAdLibraryUrl(value) || isGoogleAdsTransparencyUrl(value);
+
+const buildAdLibrarySearchQueries = (seedQuery = '') => {
+    const normalized = String(seedQuery || '').trim();
+    if (!normalized) return [];
+    return [
+        `site:facebook.com/ads/library ${normalized}`.trim(),
+        `site:adstransparency.google.com ${normalized}`.trim(),
+    ];
+};
+
+const MAX_AD_CARDS = 10;
+const MAX_COLLECTION_ITEMS = 5;
+const META_AD_LIBRARY_API_VERSION = String(process.env.META_AD_LIBRARY_API_VERSION || 'v22.0').trim() || 'v22.0';
+const META_AD_LIBRARY_DEFAULT_COUNTRY = 'US';
+const SERPAPI_DEFAULT_GOOGLE_ADS_REGION = String(process.env.SERPAPI_GOOGLE_ADS_REGION || '2840').trim() || '2840';
+const COLLECTION_STYLE_HINTS = [
+    { tag: 'cinematic', pattern: /\b(cinematic|film|movie|dramatic)\b/i },
+    { tag: 'social', pattern: /\b(tiktok|reels|shorts|ugc|creator)\b/i },
+    { tag: 'performance', pattern: /\b(conversion|offer|cta|sale|discount)\b/i },
+    { tag: 'product', pattern: /\b(product|feature|launch|demo)\b/i },
+    { tag: 'lifestyle', pattern: /\b(lifestyle|daily|home|travel|fashion|beauty)\b/i },
+    { tag: 'corporate', pattern: /\b(corporate|b2b|enterprise|saas|professional)\b/i },
+    { tag: 'minimal', pattern: /\b(minimal|clean|simple|modern)\b/i },
+    { tag: 'premium', pattern: /\b(luxury|premium|high[-\s]?end)\b/i },
+];
+
+const toIsoDateOrEmpty = (value = '') => {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toISOString();
+};
+
+const parseMetaAdCountries = () => {
+    const configured = String(process.env.META_AD_LIBRARY_COUNTRIES || '')
+        .split(',')
+        .map((item) => item.trim().toUpperCase())
+        .filter(Boolean);
+    return configured.length > 0 ? configured : [META_AD_LIBRARY_DEFAULT_COUNTRY];
+};
+
+const toHttpsUrlOrEmpty = (value = '') => {
+    const raw = String(value || '').trim();
+    if (!raw) return '';
+    if (/^https?:\/\//i.test(raw)) return raw;
+    return `https://${raw.replace(/^\/+/, '')}`;
+};
+
+const normalizeAdCardRecord = (value = {}) => {
+    const source = value && typeof value === 'object' ? value : {};
+    const detailsUrl = String(source.detailsUrl || source.adSnapshotUrl || source.url || '').trim();
+    const platformRaw = String(source.platform || '').trim().toLowerCase();
+    const platform = platformRaw === 'meta' || platformRaw === 'google' ? platformRaw : (
+        isMetaAdLibraryUrl(detailsUrl) ? 'meta' : isGoogleAdsTransparencyUrl(detailsUrl) ? 'google' : 'unknown'
+    );
+    const idSeed = `${platform}:${String(source.advertiserId || '').trim()}:${String(source.creativeId || '').trim()}:${detailsUrl}`;
+    return {
+        id: String(source.id || normalizeTextKey(idSeed)).slice(0, 180),
+        platform,
+        advertiser: String(source.advertiser || '').trim(),
+        advertiserId: String(source.advertiserId || '').trim(),
+        creativeId: String(source.creativeId || '').trim(),
+        format: String(source.format || '').trim(),
+        headline: String(source.headline || '').trim(),
+        body: String(source.body || '').trim(),
+        cta: String(source.cta || '').trim(),
+        landingPageUrl: String(source.landingPageUrl || '').trim(),
+        mediaUrl: String(source.mediaUrl || '').trim(),
+        previewImageUrl: String(source.previewImageUrl || '').trim(),
+        detailsUrl,
+        firstShownAt: toIsoDateOrEmpty(source.firstShownAt || source.startDate || source.first_seen),
+        lastShownAt: toIsoDateOrEmpty(source.lastShownAt || source.endDate || source.last_seen),
+        region: String(source.region || '').trim(),
+        source: String(source.source || '').trim() || 'unknown',
+        confidence: Number.isFinite(Number(source.confidence))
+            ? Math.max(0, Math.min(1, Number(source.confidence)))
+            : null,
+    };
+};
+
+const dedupeAdCards = (cards = [], max = MAX_AD_CARDS) => {
+    const map = new Map();
+    const sorted = Array.isArray(cards)
+        ? cards
+            .map((item) => normalizeAdCardRecord(item))
+            .filter((item) => item.detailsUrl || item.creativeId || item.id)
+            .sort((a, b) => {
+                const aConfidence = Number(a.confidence || 0);
+                const bConfidence = Number(b.confidence || 0);
+                return bConfidence - aConfidence;
+            })
+        : [];
+    for (const card of sorted) {
+        const key = String(card.detailsUrl || `${card.platform}:${card.advertiserId}:${card.creativeId}` || card.id).trim();
+        if (!key || map.has(key)) continue;
+        map.set(key, card);
+        if (map.size >= max) break;
+    }
+    return Array.from(map.values());
+};
+
+const extractAdLibraryIdsFromUrl = (value = '') => {
+    const url = String(value || '').trim();
+    if (!url) return { advertiserId: '', creativeId: '' };
+    try {
+        const parsed = new URL(url);
+        if (extractDomainFromUrl(url) === 'adstransparency.google.com') {
+            const segments = parsed.pathname.split('/').filter(Boolean);
+            const advertiserIndex = segments.findIndex((part) => part.toLowerCase() === 'advertiser');
+            const creativeIndex = segments.findIndex((part) => part.toLowerCase() === 'creative');
+            return {
+                advertiserId: advertiserIndex >= 0 ? decodeURIComponent(segments[advertiserIndex + 1] || '') : '',
+                creativeId: creativeIndex >= 0 ? decodeURIComponent(segments[creativeIndex + 1] || '') : '',
+            };
+        }
+        if (extractDomainFromUrl(url) === 'facebook.com') {
+            return {
+                advertiserId: parsed.searchParams.get('view_all_page_id') || parsed.searchParams.get('id') || '',
+                creativeId: parsed.searchParams.get('ad_id') || '',
+            };
+        }
+    } catch {
+        // Ignore parse failures and return empty IDs.
+    }
+    return { advertiserId: '', creativeId: '' };
+};
+
+const extractHtmlMetaTag = (html = '', property = '') => {
+    const escaped = property.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const patterns = [
+        new RegExp(`<meta[^>]+property=["']${escaped}["'][^>]+content=["']([^"']+)["'][^>]*>`, 'i'),
+        new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+property=["']${escaped}["'][^>]*>`, 'i'),
+        new RegExp(`<meta[^>]+name=["']${escaped}["'][^>]+content=["']([^"']+)["'][^>]*>`, 'i'),
+        new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+name=["']${escaped}["'][^>]*>`, 'i'),
+    ];
+    for (const pattern of patterns) {
+        const match = html.match(pattern);
+        if (match?.[1]) return stripHtmlTags(match[1]).trim();
+    }
+    return '';
+};
+
+const extractTitleFromHtml = (html = '') => {
+    const match = String(html || '').match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    return match?.[1] ? stripHtmlTags(match[1]).trim() : '';
+};
+
+const fetchUrlMetadata = async (url = '') => {
+    const normalized = String(url || '').trim();
+    if (!normalized) return {};
+    try {
+        const response = await fetch(normalized, {
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (compatible; Veo3Gen/1.0)',
+            },
+        });
+        if (!response.ok) return {};
+        const html = await response.text();
+        return {
+            title: extractTitleFromHtml(html),
+            description: extractHtmlMetaTag(html, 'og:description') || extractHtmlMetaTag(html, 'description'),
+            image: extractHtmlMetaTag(html, 'og:image'),
+        };
+    } catch {
+        return {};
+    }
+};
+
+const resolveGoogleAdsRegionCode = () => {
+    const configuredRegion = String(process.env.GOOGLE_ADS_TRANSPARENCY_REGION || '').trim().toUpperCase();
+    if (configuredRegion === 'US') return SERPAPI_DEFAULT_GOOGLE_ADS_REGION;
+    if (!configuredRegion) return SERPAPI_DEFAULT_GOOGLE_ADS_REGION;
+    return SERPAPI_DEFAULT_GOOGLE_ADS_REGION;
+};
+
+const ingestMetaAdCards = async ({ enabled = false, seedQuery = '', limit = MAX_AD_CARDS }) => {
+    if (!enabled) return [];
+    const query = String(seedQuery || '').trim();
+    const accessToken = String(process.env.META_AD_LIBRARY_ACCESS_TOKEN || '').trim();
+    if (!query || !accessToken) return [];
+    const countries = parseMetaAdCountries();
+    const endpoint = `https://graph.facebook.com/${META_AD_LIBRARY_API_VERSION}/ads_archive`;
+    const fields = [
+        'id',
+        'ad_snapshot_url',
+        'ad_creation_time',
+        'ad_delivery_start_time',
+        'ad_delivery_stop_time',
+        'ad_creative_body',
+        'ad_creative_link_caption',
+        'ad_creative_link_description',
+        'ad_creative_link_title',
+        'ad_creative_link_url',
+        'page_id',
+        'page_name',
+        'publisher_platforms',
+    ].join(',');
+    try {
+        const params = new URLSearchParams({
+            access_token: accessToken,
+            ad_type: 'ALL',
+            search_terms: query,
+            ad_reached_countries: JSON.stringify(countries),
+            fields,
+            limit: String(Math.max(1, Math.min(20, Number(limit || MAX_AD_CARDS)))),
+        });
+        const response = await fetch(`${endpoint}?${params.toString()}`);
+        if (!response.ok) {
+            const text = await response.text();
+            console.warn('[Agent] Meta ad ingestion failed:', text.slice(0, 240));
+            return [];
+        }
+        const payload = await response.json();
+        const rows = Array.isArray(payload?.data) ? payload.data : [];
+        return rows.map((row) => normalizeAdCardRecord({
+            id: `meta:${row.id || ''}`,
+            platform: 'meta',
+            advertiser: row.page_name || '',
+            advertiserId: row.page_id || '',
+            creativeId: row.id || '',
+            format: Array.isArray(row.publisher_platforms) ? row.publisher_platforms.join(', ') : '',
+            headline: row.ad_creative_link_title || '',
+            body: row.ad_creative_body || row.ad_creative_link_description || '',
+            cta: '',
+            landingPageUrl: row.ad_creative_link_url || '',
+            mediaUrl: '',
+            previewImageUrl: '',
+            detailsUrl: row.ad_snapshot_url || '',
+            firstShownAt: row.ad_delivery_start_time || row.ad_creation_time || '',
+            lastShownAt: row.ad_delivery_stop_time || '',
+            region: countries.join(','),
+            source: 'meta_ads_archive_api',
+            confidence: 0.92,
+        }));
+    } catch (error) {
+        console.warn('[Agent] Meta ad ingestion exception:', error instanceof Error ? error.message : String(error));
+        return [];
+    }
+};
+
+const ingestGoogleAdsTransparencyCards = async ({ enabled = false, seedQuery = '', limit = MAX_AD_CARDS }) => {
+    if (!enabled) return [];
+    const query = String(seedQuery || '').trim();
+    const serpApiKey = String(process.env.SERPAPI_API_KEY || '').trim();
+    if (!query || !serpApiKey) return [];
+    const region = resolveGoogleAdsRegionCode();
+    try {
+        const params = new URLSearchParams({
+            engine: 'google_ads_transparency_center',
+            api_key: serpApiKey,
+            text: query,
+            region,
+            num: String(Math.max(1, Math.min(20, Number(limit || MAX_AD_CARDS)))),
+        });
+        const response = await fetch(`https://serpapi.com/search.json?${params.toString()}`);
+        if (!response.ok) {
+            const text = await response.text();
+            console.warn('[Agent] Google ad ingestion failed:', text.slice(0, 240));
+            return [];
+        }
+        const payload = await response.json();
+        const rows = Array.isArray(payload?.ad_creatives) ? payload.ad_creatives : [];
+        return rows.map((row) => {
+            const targetDomain = String(row.target_domain || '').trim();
+            return normalizeAdCardRecord({
+                id: `google:${row.advertiser_id || ''}:${row.ad_id || row.creative_id || ''}`,
+                platform: 'google',
+                advertiser: row.advertiser_name || '',
+                advertiserId: row.advertiser_id || '',
+                creativeId: row.ad_id || row.creative_id || '',
+                format: row.ad_format || row.ad_type || '',
+                headline: row.title || '',
+                body: row.description || '',
+                cta: row.cta || '',
+                landingPageUrl: toHttpsUrlOrEmpty(targetDomain),
+                mediaUrl: row.media_url || '',
+                previewImageUrl: row.image || row.thumbnail || '',
+                detailsUrl: row.details_link || row.link || '',
+                firstShownAt: row.first_shown || row.start_date || '',
+                lastShownAt: row.last_shown || row.end_date || '',
+                region: String(row.region || '').trim() || 'US',
+                source: 'serpapi_google_ads_transparency',
+                confidence: 0.88,
+            });
+        });
+    } catch (error) {
+        console.warn('[Agent] Google ad ingestion exception:', error instanceof Error ? error.message : String(error));
+        return [];
+    }
+};
+
+const ingestAdCardsFromGroundingSources = async ({ enabled = false, groundingSources = [], limit = MAX_AD_CARDS }) => {
+    if (!enabled) return [];
+    const candidates = (Array.isArray(groundingSources) ? groundingSources : [])
+        .filter((source) => source && typeof source.url === 'string' && source.url.trim() && isAdLibraryUrl(source.url))
+        .slice(0, Math.max(1, Math.min(12, Number(limit || MAX_AD_CARDS))));
+    if (candidates.length === 0) return [];
+    const cards = [];
+    for (const source of candidates) {
+        const url = String(source.url || '').trim();
+        const ids = extractAdLibraryIdsFromUrl(url);
+        const meta = await fetchUrlMetadata(url);
+        const platform = isMetaAdLibraryUrl(url) ? 'meta' : isGoogleAdsTransparencyUrl(url) ? 'google' : 'unknown';
+        cards.push(normalizeAdCardRecord({
+            id: `${platform}:${ids.advertiserId}:${ids.creativeId}:${normalizeTextKey(url)}`,
+            platform,
+            advertiser: source.title || '',
+            advertiserId: ids.advertiserId,
+            creativeId: ids.creativeId,
+            format: '',
+            headline: meta.title || source.title || '',
+            body: meta.description || source.snippet || '',
+            cta: '',
+            landingPageUrl: '',
+            mediaUrl: '',
+            previewImageUrl: meta.image || '',
+            detailsUrl: url,
+            firstShownAt: '',
+            lastShownAt: '',
+            region: '',
+            source: 'ad_library_source_enrichment',
+            confidence: 0.58,
+        }));
+    }
+    return cards;
+};
+
+const collectAdCreativeCards = async ({ enabled = false, seedQuery = '', adLibrarySources = [], limit = MAX_AD_CARDS }) => {
+    if (!enabled) return [];
+    const query = String(seedQuery || '').trim();
+    const [metaCards, googleCards, fallbackCards] = await Promise.all([
+        ingestMetaAdCards({ enabled, seedQuery: query, limit }),
+        ingestGoogleAdsTransparencyCards({ enabled, seedQuery: query, limit }),
+        ingestAdCardsFromGroundingSources({ enabled, groundingSources: adLibrarySources, limit }),
+    ]);
+    return dedupeAdCards(
+        []
+            .concat(Array.isArray(metaCards) ? metaCards : [])
+            .concat(Array.isArray(googleCards) ? googleCards : [])
+            .concat(Array.isArray(fallbackCards) ? fallbackCards : []),
+        limit
+    );
+};
+
+const normalizeAgentMode = (value = '') => (String(value || '').trim().toLowerCase() === 'pro' ? 'pro' : 'quick');
+
+const countAgentPlanTurns = (value = '') =>
+    (String(value || '').match(/\[agent_plan\]/gi) || []).length;
+
+const shouldRunCompetitorSearch = ({
+    isProAgent = false,
+    useCase = 'other',
+    prompt = '',
+    userResponse = '',
+    explicitRequest = false,
+}) => {
+    if (explicitRequest) return true;
+    const combined = `${prompt || ''}\n${userResponse || ''}`.trim();
+    if (COMPETITOR_REQUEST_PATTERN.test(combined)) return true;
+    if (!isProAgent) return false;
+    return COMPETITOR_SEARCH_USE_CASES.has(normalizeUseCase(useCase));
+};
+
+const buildCompetitorSearchQuery = ({
+    baseQuery = '',
+    prompt = '',
+    userResponse = '',
+    useCase = 'other',
+}) => {
+    const seed = String(baseQuery || prompt || userResponse || '').trim();
+    if (!seed) return '';
+    const normalizedUseCase = normalizeUseCase(useCase);
+    const suffixByUseCase = {
+        app_saas_demo: 'top alternatives competitors pricing comparison',
+        performance_ads: 'best competitor ads examples benchmark',
+        product_marketing: 'top competitors market positioning comparison',
+        ecommerce_listing: 'top competing products alternatives comparison',
+        real_estate_listing: 'competing listings market comparison',
+        financial_services: 'top competitors offerings comparison',
+    };
+    const suffix = suffixByUseCase[normalizedUseCase] || 'top competitors alternatives comparison';
+    return `${seed} ${suffix}`.trim().slice(0, 180);
+};
+
+const mergeGroundingSummaries = ({
+    primary = {},
+    competitor = {},
+    adLibrary = {},
+}) => {
+    const mergedByUrl = new Map();
+    const allRawSources = []
+        .concat(Array.isArray(primary.allSources) ? primary.allSources : [])
+        .concat(Array.isArray(competitor.allSources) ? competitor.allSources : [])
+        .concat(Array.isArray(adLibrary.allSources) ? adLibrary.allSources : []);
+    for (const raw of allRawSources) {
+        const url = String(raw?.url || '').trim();
+        if (!url || mergedByUrl.has(url)) continue;
+        mergedByUrl.set(url, raw);
+    }
+    const mergedSources = Array.from(mergedByUrl.values());
+    const summary = summarizeGroundingResults(mergedSources);
+    return {
+        ...summary,
+        contextBlock: buildGroundingContext(summary.trustedSources),
+        query: [String(primary.query || '').trim(), String(competitor.query || '').trim(), String(adLibrary.query || '').trim()]
+            .filter(Boolean)
+            .join(' | '),
+        primaryQuery: String(primary.query || '').trim(),
+        competitorQuery: String(competitor.query || '').trim(),
+        adLibraryQuery: String(adLibrary.query || '').trim(),
+        competitorSources: Array.isArray(competitor.trustedSources) ? competitor.trustedSources : [],
+        adLibrarySources: Array.isArray(adLibrary.trustedSources) ? adLibrary.trustedSources : [],
+    };
+};
+
+const inferCollectionStyleTags = (value = '') => {
+    const text = String(value || '');
+    if (!text.trim()) return [];
+    const tags = [];
+    for (const hint of COLLECTION_STYLE_HINTS) {
+        if (!hint?.tag || !hint?.pattern) continue;
+        if (hint.pattern.test(text)) tags.push(hint.tag);
+    }
+    return dedupeList(tags, 4);
+};
+
+const buildCollectionReason = (source = {}) => {
+    const trust = String(source?.trust || 'unknown');
+    const domain = String(source?.domain || '');
+    const snippet = String(source?.snippet || '').trim();
+    const trustLabel = trust === 'high'
+        ? 'high-trust'
+        : trust === 'medium'
+            ? 'credible'
+            : trust === 'low'
+                ? 'low-trust'
+                : 'unknown-trust';
+    if (snippet) {
+        const excerpt = snippet.length > 110 ? `${snippet.slice(0, 107)}...` : snippet;
+        return `${trustLabel} source from ${domain || 'unknown domain'}: ${excerpt}`;
+    }
+    return `${trustLabel} source from ${domain || 'unknown domain'} with relevant ad direction.`;
+};
+
+const buildReferenceCollection = ({
+    grounding = {},
+    useCase = 'other',
+    prompt = '',
+    maxItems = MAX_COLLECTION_ITEMS,
+}) => {
+    const trusted = Array.isArray(grounding?.trustedSources) ? grounding.trustedSources : [];
+    if (trusted.length === 0) return [];
+    const ranked = [...trusted]
+        .sort((a, b) => Number(b?.qualityScore || 0) - Number(a?.qualityScore || 0))
+        .slice(0, Math.max(1, Math.min(8, Number(maxItems || MAX_COLLECTION_ITEMS))));
+    return ranked.map((item, index) => {
+        const sourceText = `${item?.title || ''} ${item?.snippet || ''} ${prompt || ''} ${useCase || ''}`;
+        return {
+            rank: index + 1,
+            title: String(item?.title || '').trim(),
+            url: String(item?.url || '').trim(),
+            domain: String(item?.domain || '').trim(),
+            reason: buildCollectionReason(item),
+            style_tags: inferCollectionStyleTags(sourceText),
+        };
+    });
+};
+
+const buildCollectionContext = (items = []) =>
+    (Array.isArray(items) ? items : [])
+        .slice(0, MAX_COLLECTION_ITEMS)
+        .map((item, index) => {
+            const tags = Array.isArray(item?.style_tags) ? item.style_tags.join(', ') : '';
+            return `${index + 1}. ${item?.title || 'Untitled'}\nURL: ${item?.url || ''}\nWhy: ${item?.reason || ''}${tags ? `\nStyle tags: ${tags}` : ''}`;
+        })
+        .join('\n\n');
+
+const buildAdCardContext = (cards = []) =>
+    (Array.isArray(cards) ? cards : [])
+        .slice(0, MAX_AD_CARDS)
+        .map((card, index) => {
+            const details = [
+                `Platform: ${card?.platform || 'unknown'}`,
+                `Advertiser: ${card?.advertiser || 'unknown'}`,
+                card?.headline ? `Headline: ${card.headline}` : '',
+                card?.body ? `Body: ${card.body}` : '',
+                card?.cta ? `CTA: ${card.cta}` : '',
+                card?.detailsUrl ? `Details URL: ${card.detailsUrl}` : '',
+            ].filter(Boolean).join('\n');
+            return `${index + 1}.\n${details}`;
+        })
+        .join('\n\n');
 
 const extractQuestionCandidatesFromText = (value = '') => {
     const lines = String(value || '')
@@ -1070,7 +1641,7 @@ const buildMissingFieldQuestion = (field = '') => {
 const selectNonRepeatedQuestions = ({
     candidates = [],
     recentQuestionKeys = new Set(),
-    max = MAX_CLARIFICATION_QUESTIONS,
+    max = MAX_CLARIFICATION_QUESTIONS_QUICK,
 }) => {
     const selected = [];
     const workingSeen = new Set(Array.from(recentQuestionKeys || []));
@@ -1104,6 +1675,9 @@ export const generateVideoFlow = ai.defineFlow(
             memoryContext: z.string().optional(),
             skillContext: z.string().optional(),
             intentHint: z.string().optional(),
+            agentMode: z.string().optional(),
+            competitorSearch: z.boolean().optional(),
+            competitorQuery: z.string().optional(),
             referenceImageUri: z.string().optional(),
             referenceImageMimeType: z.string().optional(),
             model: z.string().optional(),
@@ -1133,13 +1707,40 @@ export const generateVideoFlow = ai.defineFlow(
                 enhanced_prompt: z.string().optional(),
                 thinking_line: z.string().optional(),
                 plan: z.string().optional(),
+                build_process: z.array(z.string()).optional(),
                 question: z.string().optional(),
                 question_items: z.array(z.string()).optional(),
                 chips: z.array(z.string()).optional(),
                 research_note: z.string().optional(),
                 grounding_used: z.boolean().optional(),
                 grounding_query: z.string().optional(),
+                grounding_competitor_query: z.string().optional(),
+                grounding_ad_library_query: z.string().optional(),
                 grounding_sources: z.array(z.string()).optional(),
+                grounding_competitor_sources: z.array(z.string()).optional(),
+                grounding_ad_library_sources: z.array(z.string()).optional(),
+                grounding_ad_cards: z.array(
+                    z.object({
+                        id: z.string(),
+                        platform: z.string(),
+                        advertiser: z.string(),
+                        advertiserId: z.string(),
+                        creativeId: z.string(),
+                        format: z.string(),
+                        headline: z.string(),
+                        body: z.string(),
+                        cta: z.string(),
+                        landingPageUrl: z.string(),
+                        mediaUrl: z.string(),
+                        previewImageUrl: z.string(),
+                        detailsUrl: z.string(),
+                        firstShownAt: z.string(),
+                        lastShownAt: z.string(),
+                        region: z.string(),
+                        source: z.string(),
+                        confidence: z.number().nullable().optional(),
+                    })
+                ).optional(),
                 grounding_blocked_sources: z.array(z.string()).optional(),
                 grounding_quality_score: z.number().optional(),
                 grounding_confidence: z.number().optional(),
@@ -1153,12 +1754,23 @@ export const generateVideoFlow = ai.defineFlow(
                         quality_score: z.number(),
                     })
                 ).optional(),
+                collection_items: z.array(
+                    z.object({
+                        rank: z.number(),
+                        title: z.string(),
+                        url: z.string(),
+                        domain: z.string(),
+                        reason: z.string(),
+                        style_tags: z.array(z.string()).optional(),
+                    })
+                ).optional(),
                 clarification_confidence: z.number().optional(),
                 use_case: z.string().optional(),
                 intent_family: z.string().optional(),
                 missing_fields: z.array(z.string()).optional(),
                 research_mode: z.string().optional(),
                 voice_style: z.string().optional(),
+                agent_mode: z.string().optional(),
             }).optional(),
         }),
     },
@@ -1172,6 +1784,9 @@ export const generateVideoFlow = ai.defineFlow(
             memoryContext = '',
             skillContext = '',
             intentHint = '',
+            agentMode = 'quick',
+            competitorSearch = false,
+            competitorQuery = '',
             referenceImageUri = '',
             referenceImageMimeType = '',
             model,
@@ -1187,11 +1802,17 @@ export const generateVideoFlow = ai.defineFlow(
         } = input;
         const rawIntentHint = String(intentHint || '').trim().toLowerCase();
         const disableResearch = rawIntentHint === NO_RESEARCH_FAST_MODE;
+        const resolvedAgentMode = normalizeAgentMode(agentMode);
+        const isProAgent = resolvedAgentMode === 'pro';
+        const maxClarificationQuestions = isProAgent ? MAX_CLARIFICATION_QUESTIONS_PRO : MAX_CLARIFICATION_QUESTIONS_QUICK;
+        const maxClarificationTurns = isProAgent ? MAX_CLARIFICATION_TURNS_PRO : MAX_CLARIFICATION_TURNS_QUICK;
+        const explicitCompetitorSearchRequest = Boolean(competitorSearch) || Boolean(String(competitorQuery || '').trim());
         const forcedIntentHint =
             rawIntentHint && rawIntentHint !== 'auto' && rawIntentHint !== NO_RESEARCH_FAST_MODE
                 ? normalizeUseCase(rawIntentHint)
                 : '';
-        const selectedVoiceStyle = normalizeVoiceStyle(voiceStyle);
+        // Keep voiceover quality consistent across runs.
+        const selectedVoiceStyle = 'studio';
 
         // Helper function for Safe Generation with Fallback
         const safeGenerate = async ({ prompt, context = '', preferredModel = null }) => {
@@ -1263,17 +1884,103 @@ export const generateVideoFlow = ai.defineFlow(
             };
         };
 
-        const buildResearchNote = ({ grounding, fastMode = false, fallback = '' }) => {
+        const collectGroundingWithCompetitors = async ({
+            enabled = false,
+            primaryQuery = '',
+            includeCompetitorScan = false,
+            competitorQueryText = '',
+            includeAdLibrary = false,
+            adLibrarySeedQuery = '',
+        }) => {
+            const primary = await collectGrounding({
+                enabled,
+                searchQuery: primaryQuery,
+            });
+            const emptySummary = {
+                allSources: [],
+                trustedSources: [],
+                blockedSources: [],
+                uniqueTrustedDomains: 0,
+                minimumDomainsMet: false,
+                overallQualityScore: 0,
+                confidence: 0,
+                groundedUsed: false,
+                contextBlock: '',
+                query: '',
+            };
+            const resolvedCompetitorQuery = String(competitorQueryText || '').trim();
+            const competitor = (enabled && includeCompetitorScan && resolvedCompetitorQuery)
+                ? await collectGrounding({
+                    enabled,
+                    searchQuery: resolvedCompetitorQuery,
+                })
+                : emptySummary;
+            const resolvedAdLibrarySeed = String(adLibrarySeedQuery || resolvedCompetitorQuery || primaryQuery || '').trim();
+            const adLibrary = (enabled && includeAdLibrary && resolvedAdLibrarySeed)
+                ? await collectAdLibraryGrounding({
+                    enabled,
+                    seedQuery: resolvedAdLibrarySeed,
+                })
+                : emptySummary;
+            const merged = mergeGroundingSummaries({
+                primary,
+                competitor,
+                adLibrary,
+            });
+            const adCards = (enabled && includeAdLibrary && resolvedAdLibrarySeed)
+                ? await collectAdCreativeCards({
+                    enabled: true,
+                    seedQuery: resolvedAdLibrarySeed,
+                    adLibrarySources: Array.isArray(adLibrary.trustedSources) ? adLibrary.trustedSources : [],
+                    limit: MAX_AD_CARDS,
+                })
+                : [];
+            return {
+                groundingSummary: merged,
+                competitorQueryResolved: resolvedCompetitorQuery,
+                competitorSourceUrls: (Array.isArray(merged.competitorSources) ? merged.competitorSources : [])
+                    .map((item) => item?.url)
+                    .filter(Boolean),
+                adLibraryQueryResolved: String(merged.adLibraryQuery || ''),
+                adLibrarySourceUrls: (Array.isArray(merged.adLibrarySources) ? merged.adLibrarySources : [])
+                    .map((item) => item?.url)
+                    .filter(Boolean),
+                adCards: Array.isArray(adCards) ? adCards : [],
+            };
+        };
+
+        const buildResearchNote = ({
+            grounding,
+            fastMode = false,
+            fallback = '',
+            competitorQueryText = '',
+            includeCompetitorScan = false,
+            adLibraryQueryText = '',
+            includeAdLibrary = false,
+            adLibrarySourceCount = 0,
+            adCardCount = 0,
+        }) => {
             if (fastMode) return 'Research skipped (fast mode).';
             if (!grounding || !Array.isArray(grounding.allSources) || grounding.allSources.length === 0) return '';
+            const competitorSuffix = includeCompetitorScan && competitorQueryText
+                ? ' Competitor scan included.'
+                : '';
+            const adLibrarySuffix = includeAdLibrary && adLibraryQueryText
+                ? adLibrarySourceCount > 0
+                    ? ` Ad library sources included (${adLibrarySourceCount}).`
+                    : ' Ad library search included.'
+                : '';
+            const adCardSuffix = includeAdLibrary && adCardCount > 0
+                ? ` Ingested ${adCardCount} ad creatives.`
+                : '';
             if (grounding.groundedUsed) {
-                return String(fallback || `Used ${grounding.trustedSources.length} grounded sources.`).trim();
+                return `${String(fallback || `Used ${grounding.trustedSources.length} grounded sources.`).trim()}${competitorSuffix}${adLibrarySuffix}${adCardSuffix}`.trim();
             }
             if (grounding.trustedSources.length > 0 && !grounding.minimumDomainsMet) {
-                return `Found trusted sources, but need at least 2 unique domains before marking grounded.`;
+                return `Found trusted sources, but need at least 2 unique domains before marking grounded.${competitorSuffix}${adLibrarySuffix}${adCardSuffix}`.trim();
             }
             if (grounding.blockedSources.length > 0 && grounding.trustedSources.length === 0) {
-                return 'Only low-trust sources were found, so grounding was not applied.';
+                return `Only low-trust sources were found, so grounding was not applied.${competitorSuffix}${adLibrarySuffix}${adCardSuffix}`.trim();
             }
             return '';
         };
@@ -1283,6 +1990,13 @@ export const generateVideoFlow = ai.defineFlow(
             clarificationConfidence = null,
             researchNote = '',
             researchMode = 'standard',
+            competitorQueryText = '',
+            competitorSourceUrls = [],
+            adLibraryQueryText = '',
+            adLibrarySourceUrls = [],
+            adCards = [],
+            collectionItems = [],
+            agentModeValue = 'quick',
         }) => {
             const summary = grounding || {};
             const sourceDetails = Array.isArray(summary.allSources)
@@ -1299,9 +2013,20 @@ export const generateVideoFlow = ai.defineFlow(
                 research_note: researchNote || '',
                 grounding_used: Boolean(summary.groundedUsed),
                 grounding_query: String(summary.query || ''),
+                grounding_competitor_query: String(competitorQueryText || ''),
+                grounding_ad_library_query: String(adLibraryQueryText || ''),
                 grounding_sources: (Array.isArray(summary.trustedSources) ? summary.trustedSources : [])
                     .map((item) => item.url)
                     .slice(0, 6),
+                grounding_competitor_sources: (Array.isArray(competitorSourceUrls) ? competitorSourceUrls : [])
+                    .map((item) => String(item || '').trim())
+                    .filter(Boolean)
+                    .slice(0, 6),
+                grounding_ad_library_sources: (Array.isArray(adLibrarySourceUrls) ? adLibrarySourceUrls : [])
+                    .map((item) => String(item || '').trim())
+                    .filter(Boolean)
+                    .slice(0, 8),
+                grounding_ad_cards: dedupeAdCards(Array.isArray(adCards) ? adCards : [], MAX_AD_CARDS),
                 grounding_blocked_sources: (Array.isArray(summary.blockedSources) ? summary.blockedSources : [])
                     .map((item) => item.url)
                     .slice(0, 6),
@@ -1310,9 +2035,11 @@ export const generateVideoFlow = ai.defineFlow(
                 grounding_unique_domains: Number(summary.uniqueTrustedDomains || 0),
                 grounding_min_domains_met: Boolean(summary.minimumDomainsMet),
                 grounding_source_details: sourceDetails,
+                collection_items: (Array.isArray(collectionItems) ? collectionItems : []).slice(0, MAX_COLLECTION_ITEMS),
                 clarification_confidence:
                     typeof clarificationConfidence === 'number' ? Number(clarificationConfidence) : undefined,
                 research_mode: researchMode,
+                agent_mode: normalizeAgentMode(agentModeValue),
             };
         };
 
@@ -1406,10 +2133,11 @@ ${skillContext || 'None'}`,
                 metadata: {
                     thinking_line: 'Answered directly with best assumptions.',
                     chips: answerChips,
+                    agent_mode: resolvedAgentMode,
                 },
             };
         }
-        const researchMode = disableResearch ? 'fast_no_research' : 'standard';
+        const researchModeBase = disableResearch ? 'fast_no_research' : (isProAgent ? 'pro' : 'standard');
 
         // --- PHASE 1: PLANNING & CLARIFICATION (First Turn) ---
         // If we don't have a userResponse yet, we need to plan.
@@ -1475,11 +2203,49 @@ Rules:
             const forceGrounding = shouldForceGrounding({ prompt, userResponse: '', previousPlan: '' });
             const needGrounding = !disableResearch && (modelRequestedGrounding || fallbackGrounding || forceGrounding);
             const searchQuery = String(parsedClassification.search_query || prompt).trim();
-            const groundingSummary = await collectGrounding({
-                enabled: needGrounding,
-                searchQuery,
+            const includeCompetitorScan = shouldRunCompetitorSearch({
+                isProAgent,
+                useCase,
+                prompt,
+                userResponse: '',
+                explicitRequest: explicitCompetitorSearchRequest,
             });
+            const competitorQueryText = includeCompetitorScan
+                ? String(competitorQuery || '').trim() || buildCompetitorSearchQuery({
+                    baseQuery: searchQuery,
+                    prompt,
+                    useCase,
+                })
+                : '';
+            const shouldRunGrounding = needGrounding || (!disableResearch && includeCompetitorScan);
+            const planningGrounding = await collectGroundingWithCompetitors({
+                enabled: shouldRunGrounding,
+                primaryQuery: searchQuery,
+                includeCompetitorScan,
+                competitorQueryText,
+                includeAdLibrary: includeCompetitorScan,
+                adLibrarySeedQuery: competitorQueryText || searchQuery,
+            });
+            const groundingSummary = planningGrounding.groundingSummary;
+            const competitorQueryResolved = planningGrounding.competitorQueryResolved;
+            const competitorSourceUrls = planningGrounding.competitorSourceUrls;
+            const adLibraryQueryResolved = planningGrounding.adLibraryQueryResolved;
+            const adLibrarySourceUrls = planningGrounding.adLibrarySourceUrls;
+            const adCards = Array.isArray(planningGrounding.adCards) ? planningGrounding.adCards : [];
+            const collectionItems = buildReferenceCollection({
+                grounding: groundingSummary,
+                useCase,
+                prompt,
+                maxItems: MAX_COLLECTION_ITEMS,
+            });
+            const collectionContext = buildCollectionContext(collectionItems);
+            const adCardContext = buildAdCardContext(adCards);
             const groundingContext = groundingSummary.contextBlock;
+            const researchMode = disableResearch
+                ? 'fast_no_research'
+                : includeCompetitorScan
+                    ? 'pro_competitor_grounded'
+                    : researchModeBase;
 
             const researchResponse = await safeGenerate({
                 prompt: `You are a senior creative strategist.
@@ -1496,6 +2262,10 @@ User mode hint:
 ${intentHint || 'auto'}
 Grounded sources:
 ${groundingContext || 'None'}
+Collection shortlist:
+${collectionContext || 'None'}
+Ad creative cards:
+${adCardContext || 'None'}
 
 Give exactly 3 concise bullets:
 1) Messaging strategy
@@ -1524,6 +2294,10 @@ User mode hint:
 ${intentHint || 'auto'}
 Grounded sources:
 ${groundingContext || 'None'}
+Collection shortlist:
+${collectionContext || 'None'}
+Ad creative cards:
+${adCardContext || 'None'}
 Research insights:
 ${researchInsights || 'None'}
 
@@ -1531,6 +2305,7 @@ Return strict JSON only:
 {
   "thinking_line": "short status line under 12 words",
   "plan": "2 concise sentences",
+  "build_process": ["phase 1", "phase 2", "phase 3"],
   "question": "short lead-in line for questions",
   "question_items": ["question 1", "question 2", "question 3", "question 4"],
   "chips": ["short option A", "short option B", "Just generate"],
@@ -1539,7 +2314,8 @@ Return strict JSON only:
 }
 
 Constraints:
-- 1-2 question_items.
+- ${isProAgent ? '2-4' : '1-2'} question_items.
+- If pro mode, include 3-4 concise build_process phases.
 - Keep question_items concrete and under 14 words.
 - Align questions to required fields and current missing fields.
 - chips should be short (max 6 words each).`,
@@ -1556,6 +2332,18 @@ Constraints:
             const thinkingLine = String(parsedPlan.thinking_line || `Preparing ${profile.label} direction.`).slice(0, 120);
             const concisePlan = String(parsedPlan.plan || '').trim() || `I will shape this as a ${profile.label} concept with clear output goals.`;
             let conciseQuestion = String(parsedPlan.question || '').trim() || 'Please confirm these details so I can generate accurately:';
+            const buildProcessFallback = [
+                'Phase 1: Clarify goals, audience, and success criteria.',
+                'Phase 2: Curate references and competitor signals.',
+                'Phase 3: Build creative direction, shot plan, and prompt stack.',
+                'Phase 4: Generate, review outputs, and iterate final polish.',
+            ];
+            const buildProcess = isProAgent
+                ? dedupeList(
+                    (Array.isArray(parsedPlan.build_process) ? parsedPlan.build_process : []).concat(buildProcessFallback),
+                    5
+                )
+                : [];
             const planMissingFields = dedupeList(
                 Array.isArray(parsedPlan.missing_fields) ? parsedPlan.missing_fields : [],
                 6
@@ -1574,24 +2362,34 @@ Constraints:
             let questionItems = selectNonRepeatedQuestions({
                 candidates: questionCandidates,
                 recentQuestionKeys,
-                max: MAX_CLARIFICATION_QUESTIONS,
+                max: maxClarificationQuestions,
             });
             if (questionItems.length === 0) {
                 questionItems = selectNonRepeatedQuestions({
                     candidates: dedupeList(missingFieldQuestions.concat(profile.defaultQuestions || []), 8),
                     recentQuestionKeys: new Set(),
-                    max: MAX_CLARIFICATION_QUESTIONS,
+                    max: maxClarificationQuestions,
                 });
             }
             const rawChips = Array.isArray(parsedPlan.chips) ? parsedPlan.chips : [];
             let chips = dedupeList(
-                rawChips.map((c) => compactChipText(c)).concat(profile.quickChips || []).concat('Just generate'),
-                3
+                rawChips
+                    .map((c) => compactChipText(c))
+                    .concat(profile.quickChips || [])
+                    .concat(isProAgent ? ['Search competitors'] : [])
+                    .concat('Just generate'),
+                isProAgent ? 4 : 3
             );
             const researchNote = buildResearchNote({
                 grounding: groundingSummary,
                 fastMode: disableResearch,
                 fallback: parsedPlan.research_note,
+                competitorQueryText: competitorQueryResolved,
+                includeCompetitorScan,
+                adLibraryQueryText: adLibraryQueryResolved,
+                includeAdLibrary: includeCompetitorScan,
+                adLibrarySourceCount: adLibrarySourceUrls.length,
+                adCardCount: adCards.length,
             });
 
             if (isGenericVideoRequest(prompt)) {
@@ -1611,7 +2409,7 @@ Constraints:
                 questionItems = selectNonRepeatedQuestions({
                     candidates: genericQuestionCandidates,
                     recentQuestionKeys,
-                    max: MAX_CLARIFICATION_QUESTIONS,
+                    max: maxClarificationQuestions,
                 });
                 if (questionItems.length === 0) {
                     questionItems = ['Do you want Nano Banana to create a first-frame image first?'];
@@ -1626,6 +2424,10 @@ Constraints:
 
             const composedPlanText = [
                 `**Plan**: ${concisePlan}`,
+                isProAgent ? `**Build Process**:\n${buildProcess.map((item) => `- ${item}`).join('\n')}` : '',
+                collectionItems.length > 0
+                    ? `**Collection**:\n${collectionItems.map((item) => `- ${item.title} (${item.domain || 'source'})`).join('\n')}`
+                    : '',
                 `**Question**: ${conciseQuestion}\n${questionItems.map((item) => `- ${item}`).join('\n')}`,
                 researchNote ? `**Research**: ${researchNote}` : '',
             ].filter(Boolean).join('\n\n');
@@ -1639,6 +2441,7 @@ Constraints:
                     enhanced_prompt: researchInsights,
                     thinking_line: thinkingLine,
                     plan: concisePlan,
+                    build_process: buildProcess,
                     question: conciseQuestion,
                     question_items: questionItems,
                     chips,
@@ -1646,11 +2449,19 @@ Constraints:
                         grounding: groundingSummary,
                         researchNote,
                         researchMode,
+                        competitorQueryText: competitorQueryResolved,
+                        competitorSourceUrls,
+                        adLibraryQueryText: adLibraryQueryResolved,
+                        adLibrarySourceUrls,
+                        adCards,
+                        collectionItems,
+                        agentModeValue: resolvedAgentMode,
                     }),
                     use_case: useCase,
                     intent_family: intentFamily,
                     missing_fields: combinedMissingFields,
                     voice_style: selectedVoiceStyle,
+                    agent_mode: resolvedAgentMode,
                 }
             };
         }
@@ -1715,14 +2526,59 @@ Return strict JSON only:
         const executionNeedGrounding =
             !disableResearch && (executionModelRequestedGrounding || executionFallbackGrounding || executionForceGrounding);
         const executionSearchQuery = String(executionRoute.search_query || prompt || userResponse || '').trim();
-        const executionGroundingSummary = await collectGrounding({
-            enabled: executionNeedGrounding,
-            searchQuery: executionSearchQuery,
+        const executionIncludeCompetitorScan = shouldRunCompetitorSearch({
+            isProAgent,
+            useCase: executionUseCase,
+            prompt,
+            userResponse,
+            explicitRequest: explicitCompetitorSearchRequest,
         });
+        const executionCompetitorQueryText = executionIncludeCompetitorScan
+            ? String(competitorQuery || '').trim() || buildCompetitorSearchQuery({
+                baseQuery: executionSearchQuery,
+                prompt,
+                userResponse,
+                useCase: executionUseCase,
+            })
+            : '';
+        const executionShouldRunGrounding = executionNeedGrounding || (!disableResearch && executionIncludeCompetitorScan);
+        const executionGroundingResult = await collectGroundingWithCompetitors({
+            enabled: executionShouldRunGrounding,
+            primaryQuery: executionSearchQuery,
+            includeCompetitorScan: executionIncludeCompetitorScan,
+            competitorQueryText: executionCompetitorQueryText,
+            includeAdLibrary: executionIncludeCompetitorScan,
+            adLibrarySeedQuery: executionCompetitorQueryText || executionSearchQuery,
+        });
+        const executionGroundingSummary = executionGroundingResult.groundingSummary;
+        const executionCompetitorQueryResolved = executionGroundingResult.competitorQueryResolved;
+        const executionCompetitorSourceUrls = executionGroundingResult.competitorSourceUrls;
+        const executionAdLibraryQueryResolved = executionGroundingResult.adLibraryQueryResolved;
+        const executionAdLibrarySourceUrls = executionGroundingResult.adLibrarySourceUrls;
+        const executionAdCards = Array.isArray(executionGroundingResult.adCards) ? executionGroundingResult.adCards : [];
+        const executionCollectionItems = buildReferenceCollection({
+            grounding: executionGroundingSummary,
+            useCase: executionUseCase,
+            prompt: `${prompt || ''}\n${userResponse || ''}`.trim(),
+            maxItems: MAX_COLLECTION_ITEMS,
+        });
+        const executionCollectionContext = buildCollectionContext(executionCollectionItems);
+        const executionAdCardContext = buildAdCardContext(executionAdCards);
         const executionGroundingContext = executionGroundingSummary.contextBlock;
+        const executionResearchMode = disableResearch
+            ? 'fast_no_research'
+            : executionIncludeCompetitorScan
+                ? 'pro_competitor_grounded'
+                : researchModeBase;
         const executionResearchNote = buildResearchNote({
             grounding: executionGroundingSummary,
             fastMode: disableResearch,
+            competitorQueryText: executionCompetitorQueryResolved,
+            includeCompetitorScan: executionIncludeCompetitorScan,
+            adLibraryQueryText: executionAdLibraryQueryResolved,
+            includeAdLibrary: executionIncludeCompetitorScan,
+            adLibrarySourceCount: executionAdLibrarySourceUrls.length,
+            adCardCount: executionAdCards.length,
         });
         const firstFramePreference = detectFirstFramePreference(userResponse || '');
         const shouldUseReferenceImage = Boolean(referenceImageUri) && firstFramePreference !== 'skip';
@@ -1759,11 +2615,19 @@ Return strict JSON only:
                     ...buildGroundingMetadata({
                         grounding: executionGroundingSummary,
                         researchNote: executionResearchNote,
-                        researchMode,
+                        researchMode: executionResearchMode,
+                        competitorQueryText: executionCompetitorQueryResolved,
+                        competitorSourceUrls: executionCompetitorSourceUrls,
+                        adLibraryQueryText: executionAdLibraryQueryResolved,
+                        adLibrarySourceUrls: executionAdLibrarySourceUrls,
+                        adCards: executionAdCards,
+                        collectionItems: executionCollectionItems,
+                        agentModeValue: resolvedAgentMode,
                     }),
                     use_case: executionUseCase,
                     intent_family: executionIntentFamily,
                     voice_style: selectedVoiceStyle,
+                    agent_mode: resolvedAgentMode,
                 },
             };
         }
@@ -1793,7 +2657,7 @@ Return strict JSON only:
 Rules:
 - If user reply is mostly another question, set need_clarification=true.
 - If required fields are missing, set need_clarification=true.
-- Prefer one final clarification at most, then proceed with best assumptions.
+- ${isProAgent ? 'Allow up to three clarification rounds before proceeding.' : 'Prefer one final clarification at most, then proceed with best assumptions.'}
 - Keep question_items concrete and short.
 `,
             preferredModel: 'analysis',
@@ -1810,9 +2674,12 @@ Rules:
             6
         );
         const hasPriorPlanContext = Boolean(String(previousPlan || '').trim());
+        const priorClarificationTurns = countAgentPlanTurns(memoryContext);
+        const reachedClarificationTurnLimit = priorClarificationTurns >= maxClarificationTurns;
         const shouldForceProceed =
-            hasPriorPlanContext ||
-            JUST_GENERATE_PATTERN.test(String(userResponse || ''));
+            JUST_GENERATE_PATTERN.test(String(userResponse || '')) ||
+            (!isProAgent && hasPriorPlanContext) ||
+            reachedClarificationTurnLimit;
         const clarificationNeeded =
             Boolean(clarification.need_clarification) ||
             executionMissingFields.length > 0 ||
@@ -1839,7 +2706,7 @@ Rules:
                     12
                 ),
                 recentQuestionKeys,
-                max: MAX_CLARIFICATION_QUESTIONS,
+                max: maxClarificationQuestions,
             });
             const chips = [
                 ...new Set(
@@ -1848,6 +2715,7 @@ Rules:
                         .filter(Boolean)
                         .slice(0, 2)
                         .concat((executionProfile.quickChips || []).slice(0, 2))
+                        .concat(isProAgent ? ['Search competitors'] : [])
                         .concat('Just generate')
                 ),
             ];
@@ -1868,12 +2736,20 @@ Rules:
                             grounding: executionGroundingSummary,
                             clarificationConfidence: Number(clarification.confidence || 0),
                             researchNote: executionResearchNote,
-                            researchMode,
+                            researchMode: executionResearchMode,
+                            competitorQueryText: executionCompetitorQueryResolved,
+                            competitorSourceUrls: executionCompetitorSourceUrls,
+                            adLibraryQueryText: executionAdLibraryQueryResolved,
+                            adLibrarySourceUrls: executionAdLibrarySourceUrls,
+                            adCards: executionAdCards,
+                            collectionItems: executionCollectionItems,
+                            agentModeValue: resolvedAgentMode,
                         }),
                         use_case: executionUseCase,
                         intent_family: executionIntentFamily,
                         missing_fields: dedupeList([...executionMissingFields, ...clarificationMissingFields], 8),
                         voice_style: selectedVoiceStyle,
+                        agent_mode: resolvedAgentMode,
                     },
                 };
             }
@@ -1899,6 +2775,10 @@ Prior context: "${previousPlan || ''}"
 Skill guidance: "${skillContext || 'None'}"
 Grounded sources:
 ${executionGroundingContext || 'None'}
+Collection shortlist:
+${executionCollectionContext || 'None'}
+Ad creative cards:
+${executionAdCardContext || 'None'}
 Use case: ${executionProfile.label}
 Use case lens: ${executionProfile.planningLens}
 Intent family: ${executionIntentFamily}
@@ -1953,6 +2833,10 @@ REQUEST INPUTS:
 - Skill guidance: "${skillContext || 'None'}"
 - Grounded sources:
 ${executionGroundingContext || 'None'}
+- Collection shortlist:
+${executionCollectionContext || 'None'}
+- Ad creative cards:
+${executionAdCardContext || 'None'}
 
 SCRIPT REQUIREMENTS:
 - Target clip duration: ${normalizedDurationSeconds} seconds.
@@ -2022,6 +2906,10 @@ REQUEST INPUTS:
 - Skill guidance: "${skillContext || 'None'}"
 - Grounded sources:
 ${executionGroundingContext || 'None'}
+- Collection shortlist:
+${executionCollectionContext || 'None'}
+- Ad creative cards:
+${executionAdCardContext || 'None'}
 
 SCRIPT REQUIREMENTS:
 - Target clip duration: ${normalizedDurationSeconds} seconds.
@@ -2072,6 +2960,10 @@ OUTPUT (strict JSON only, no markdown):
       ${skillContext || 'None'}
       Grounded Sources:
       ${executionGroundingContext || 'None'}
+      Collection Shortlist:
+      ${executionCollectionContext || 'None'}
+      Ad Creative Cards:
+      ${executionAdCardContext || 'None'}
       Smart Camera Planner:
       ${smartCameraPlan || 'Use a clean cinematic progression'}
       Reference Image:
@@ -2235,11 +3127,19 @@ Rewrite requirements:
                     ...buildGroundingMetadata({
                         grounding: executionGroundingSummary,
                         researchNote: executionResearchNote,
-                        researchMode,
+                        researchMode: executionResearchMode,
+                        competitorQueryText: executionCompetitorQueryResolved,
+                        competitorSourceUrls: executionCompetitorSourceUrls,
+                        adLibraryQueryText: executionAdLibraryQueryResolved,
+                        adLibrarySourceUrls: executionAdLibrarySourceUrls,
+                        adCards: executionAdCards,
+                        collectionItems: executionCollectionItems,
+                        agentModeValue: resolvedAgentMode,
                     }),
                     use_case: executionUseCase,
                     intent_family: executionIntentFamily,
                     voice_style: selectedVoiceStyle,
+                    agent_mode: resolvedAgentMode,
                 },
             };
         }
@@ -2403,11 +3303,19 @@ Rewrite requirements:
             ...buildGroundingMetadata({
                 grounding: executionGroundingSummary,
                 researchNote: executionResearchNote,
-                researchMode,
+                researchMode: executionResearchMode,
+                competitorQueryText: executionCompetitorQueryResolved,
+                competitorSourceUrls: executionCompetitorSourceUrls,
+                adLibraryQueryText: executionAdLibraryQueryResolved,
+                adLibrarySourceUrls: executionAdLibrarySourceUrls,
+                adCards: executionAdCards,
+                collectionItems: executionCollectionItems,
+                agentModeValue: resolvedAgentMode,
             }),
             use_case: executionUseCase,
             intent_family: executionIntentFamily,
             voice_style: selectedVoiceStyle,
+            agent_mode: resolvedAgentMode,
         };
 
         return result;

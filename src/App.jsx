@@ -32,6 +32,19 @@ function App() {
           </>
         }
       />
+      <Route
+        path="/create/pro"
+        element={
+          <>
+            <SignedIn>
+              <Studio />
+            </SignedIn>
+            <SignedOut>
+              <Navigate to="/sign-in" replace />
+            </SignedOut>
+          </>
+        }
+      />
 
       <Route path="/share/:shareId" element={<SharedChatPage />} />
       <Route

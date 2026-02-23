@@ -25,7 +25,16 @@ function Studio() {
     const normalizeAgentMode = (value = '') => (String(value || '').trim().toLowerCase() === 'pro' ? 'pro' : 'quick');
     const toTimestamp = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const normalizeVariantGroupKey = (value = '') => String(value || '').trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 240);
-    const createGenerationState = (label, state = 'info') => ({ id: `${Date.now()}-${Math.random()}`, label, state, timestamp: toTimestamp() });
+    const createGenerationState = (label, state = 'info') => {
+        const nowMs = Date.now();
+        return {
+            id: `${nowMs}-${Math.random()}`,
+            label,
+            state,
+            timestamp: toTimestamp(),
+            timestampMs: nowMs,
+        };
+    };
     const inferErrorCategory = (error) => {
         if (error?.category) return error.category;
         const text = String(error?.message || '').toLowerCase();
@@ -294,6 +303,13 @@ function Studio() {
             .map((value) => String(value || '').trim())
             .find(Boolean) || '';
 
+    const shouldAutoConsentReferenceImage = (reference = null) => {
+        const gcsUri = String(reference?.gcsUri || '').trim();
+        const source = String(reference?.source || '').trim().toLowerCase();
+        if (!gcsUri) return false;
+        return source === 'first_frame' || source === 'collection' || source === 'uploaded';
+    };
+
     const applyFirstFrameCandidate = (variant = '') => {
         const normalized = normalizeFirstFrameVariant(variant);
         if (!normalized) return null;
@@ -401,7 +417,7 @@ function Studio() {
             intentFamily: result.intentFamily || '',
             workflowProfile,
             buildProcess: isDundasWorkflow ? [] : (Array.isArray(result.buildProcess) ? result.buildProcess : []),
-            collectionItems: isDundasWorkflow ? collectionItems.slice(0, 3) : collectionItems,
+            collectionItems: isDundasWorkflow ? collectionItems.slice(0, 4) : collectionItems,
             missingFields: Array.isArray(result.missingFields) ? result.missingFields : [],
             grounding: result?.grounding || null,
             timestamp: toTimestamp(),
@@ -717,7 +733,9 @@ function Studio() {
                 : {
                     gcsUri: selectedFirstFrameReference?.gcsUri || effectiveReferenceImage?.gcsUri,
                     mimeType: selectedFirstFrameReference?.mimeType || effectiveReferenceImage?.mimeType,
+                    source: selectedFirstFrameReference?.source || effectiveReferenceImage?.source || '',
                 };
+        const referenceAutoConsentForRequest = shouldAutoConsentReferenceImage(referenceForRequest);
 
         // Scenario 1: User is REPLYING to a Plan
         if (activePlan) {
@@ -832,6 +850,7 @@ function Studio() {
                     voiceStyle,
                     referenceImageUri: referenceForRequest?.gcsUri || '',
                     referenceImageMimeType: referenceForRequest?.mimeType || '',
+                    referenceImageAutoConsent: referenceAutoConsentForRequest,
                     getToken,
                 });
 
@@ -904,11 +923,26 @@ function Studio() {
                     }
                     return chat;
                 }));
-                stopThinkingTicker = startThinkingTicker(currentChatId, loadingMsgId, [
-                    'Refining your brief...',
-                    'Applying camera plan...',
-                    'Rendering your final video...',
-                ]);
+                stopThinkingTicker = startThinkingTicker(
+                    currentChatId,
+                    loadingMsgId,
+                    [
+                        'Refining your brief...',
+                        'Applying camera and scene plan...',
+                        'Preparing render prompt...',
+                        'Submitting render job...',
+                        'Rendering your final video...',
+                    ],
+                    {
+                        waitStages: [
+                            'Render in progress on model...',
+                            'Polling for output...',
+                            'Finalizing output package...',
+                        ],
+                        intervalMs: 1800,
+                        includeElapsed: false,
+                    }
+                );
                 const totalRequestedSeconds = Math.max(4, Math.min(30, Number(targetLength || parseInt(duration, 10) || 4)));
                 const shotDurations = totalRequestedSeconds > 8 ? buildShotDurations(totalRequestedSeconds) : [totalRequestedSeconds];
                 const basePrompt = refinedPromptText || activePlan.originalPrompt;
@@ -933,6 +967,7 @@ function Studio() {
                         voiceStyle,
                         referenceImageUri: referenceForRequest?.gcsUri || '',
                         referenceImageMimeType: referenceForRequest?.mimeType || '',
+                        referenceImageAutoConsent: referenceAutoConsentForRequest,
                         getToken,
                     });
                     if (result?.type === 'plan') {
@@ -1055,6 +1090,7 @@ function Studio() {
                                 voiceStyle,
                                 referenceImageUri: referenceForRequest?.gcsUri || '',
                                 referenceImageMimeType: referenceForRequest?.mimeType || '',
+                                referenceImageAutoConsent: referenceAutoConsentForRequest,
                                 getToken,
                             });
                             const playableUrl = await resolvePlayableVideoUrl(shotResult.videoUrl);
@@ -1346,11 +1382,29 @@ function Studio() {
         setIsGenerating(true);
         setPrompt('');
         setQuickChips([]);
-        const stopThinkingTicker = startThinkingTicker(currentChatId, newMsgId, [
-            'Understanding your request...',
-            'Researching useful context...',
-            'Preparing direction options...',
-        ]);
+        const stopThinkingTicker = startThinkingTicker(
+            currentChatId,
+            newMsgId,
+            [
+                'Understanding your request...',
+                'Classifying your goal and workflow...',
+                'Researching useful context...',
+                'Grounded search: collecting trusted sources...',
+                'Collection search: finding person references...',
+                'Collection filter: removing non-person images...',
+                'Preparing direction options...',
+                'Drafting plan and clarifying questions...',
+            ],
+            {
+                waitStages: [
+                    'Still validating source quality...',
+                    'Still ranking person-first references...',
+                    'Still finalizing direction options...',
+                ],
+                intervalMs: 1700,
+                includeElapsed: false,
+            }
+        );
 
         try {
             const result = await generateVideo({
@@ -1369,6 +1423,7 @@ function Studio() {
                 voiceStyle,
                 referenceImageUri: referenceForRequest?.gcsUri || '',
                 referenceImageMimeType: referenceForRequest?.mimeType || '',
+                referenceImageAutoConsent: referenceAutoConsentForRequest,
                 getToken,
             });
             const playableVideoUrl = await resolvePlayableVideoUrl(result.videoUrl);
@@ -1583,18 +1638,42 @@ function Studio() {
         }
     };
 
-    const startThinkingTicker = (chatId, messageId, stages) => {
+    const startThinkingTicker = (chatId, messageId, stages, options = {}) => {
         if (!Array.isArray(stages) || stages.length === 0) return () => { };
+        const waitStages = Array.isArray(options?.waitStages) ? options.waitStages.filter(Boolean) : [];
+        const intervalMs = Math.max(800, Number(options?.intervalMs || 1500));
+        const includeElapsed = options?.includeElapsed === true;
+        const startedAtMs = Date.now();
         let stageIndex = 0;
+        let waitIndex = 0;
+
+        const nextStatusText = () => {
+            if (stageIndex < stages.length) {
+                const value = String(stages[stageIndex] || '').trim();
+                stageIndex += 1;
+                return value;
+            }
+            if (waitStages.length === 0) {
+                return String(stages[stages.length - 1] || '').trim();
+            }
+            const base = String(waitStages[waitIndex % waitStages.length] || '').trim();
+            waitIndex += 1;
+            if (!base) return '';
+            if (!includeElapsed) return base;
+            const elapsedSeconds = Math.max(1, Math.floor((Date.now() - startedAtMs) / 1000));
+            return `${base} (${elapsedSeconds}s)`;
+        };
+
         const applyStage = () => {
-            const statusText = stages[Math.min(stageIndex, stages.length - 1)];
+            const statusText = nextStatusText();
+            if (!statusText) return;
             appendGenerationState(chatId, messageId, statusText, 'running');
         };
+
         applyStage();
         const intervalId = setInterval(() => {
-            stageIndex += 1;
             applyStage();
-        }, 1400);
+        }, intervalMs);
         return () => clearInterval(intervalId);
     };
 
@@ -2005,11 +2084,24 @@ function Studio() {
                 : chat
         )));
         setIsGenerating(true);
-        const stopTicker = startThinkingTicker(currentChatId, variantMessageId, [
-            'Rendering variant...',
-            'Sampling alternate direction...',
-            'Finalizing variant output...',
-        ]);
+        const stopTicker = startThinkingTicker(
+            currentChatId,
+            variantMessageId,
+            [
+                'Rendering variant...',
+                'Sampling alternate direction...',
+                'Applying variant motion and style...',
+                'Finalizing variant output...',
+            ],
+            {
+                waitStages: [
+                    'Variant render still in progress...',
+                    'Polling variant output...',
+                ],
+                intervalMs: 1700,
+                includeElapsed: false,
+            }
+        );
 
         try {
             const result = await generateVideo({
@@ -2031,6 +2123,7 @@ function Studio() {
                 voiceStyle,
                 referenceImageUri: referenceImage?.gcsUri || '',
                 referenceImageMimeType: referenceImage?.mimeType || '',
+                referenceImageAutoConsent: shouldAutoConsentReferenceImage(referenceImage),
                 getToken,
             });
             const playableVideoUrl = await resolvePlayableVideoUrl(result.videoUrl);
@@ -2110,6 +2203,7 @@ function Studio() {
                 voiceStyle,
                 referenceImageUri: referenceImage?.gcsUri || '',
                 referenceImageMimeType: referenceImage?.mimeType || '',
+                referenceImageAutoConsent: shouldAutoConsentReferenceImage(referenceImage),
                 getToken,
             });
             const playableUrl = await resolvePlayableVideoUrl(shotResult.videoUrl);

@@ -50,6 +50,7 @@ export const generateVideo = async ({
     voiceStyle,
     referenceImageUri,
     referenceImageMimeType,
+    referenceImageAutoConsent,
     getToken,
 }) => {
     const apiBase = import.meta.env.VITE_API_BASE_URL || '';
@@ -86,6 +87,7 @@ export const generateVideo = async ({
                 voiceStyle,
                 referenceImageUri: String(referenceImageUri || ''),
                 referenceImageMimeType: String(referenceImageMimeType || ''),
+                referenceImageAutoConsent: Boolean(referenceImageAutoConsent),
             }),
         });
 

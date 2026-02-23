@@ -86,6 +86,19 @@ const toCompactText = (value = '', maxChars = 180) => {
     return `${normalized.slice(0, Math.max(0, maxChars - 1)).trimEnd()}...`;
 };
 
+const formatTimelineElapsedSeconds = ({ step = null, stepIndex = 0, timelineStartMs = 0 } = {}) => {
+    if (!step || typeof step !== 'object') return '0s';
+    const stepMs = Number(step?.timestampMs || 0);
+    const startMs = Number(timelineStartMs || 0);
+    if (Number.isFinite(stepMs) && stepMs > 0 && Number.isFinite(startMs) && startMs > 0) {
+        const deltaSeconds = Math.max(0, Math.round((stepMs - startMs) / 1000));
+        return `${deltaSeconds}s`;
+    }
+    const labelMatch = String(step?.label || '').match(/\((\d+)s\)\s*$/i);
+    if (labelMatch?.[1]) return `${labelMatch[1]}s`;
+    return `${Math.max(0, Number(stepIndex) || 0)}s`;
+};
+
 const Canvas = ({
     messages = [],
     onQuickReply,
@@ -211,7 +224,7 @@ const Canvas = ({
                             if (aHasPreview === bHasPreview) return 0;
                             return aHasPreview ? -1 : 1;
                         });
-                        const compactCollectionItems = prioritizedCollectionItems.slice(0, 3);
+                        const compactCollectionItems = prioritizedCollectionItems.slice(0, 4);
                         const compactQuestionLead = toCompactText(parsed.questionLead, 150);
                         const compactQuestionItems = parsed.questionItems
                             .slice(0, 2)
@@ -306,7 +319,7 @@ const Canvas = ({
                                         {compactCollectionItems.length > 0 && (
                                             <div className="rounded-xl border border-fuchsia-400/20 bg-fuchsia-950/20 p-4">
                                                 <p className="text-[11px] uppercase tracking-wider text-fuchsia-200/90 font-semibold mb-2">Collection</p>
-                                                <div className="space-y-2">
+                                                <div className="grid grid-cols-2 gap-3">
                                                     {compactCollectionItems.map((item, idx) => (
                                                         <div key={`${msg.id}-collection-${idx}`} className="rounded-lg border border-fuchsia-300/20 bg-black/20 p-2.5">
                                                             <p className="text-fuchsia-100 text-sm font-medium">
@@ -351,7 +364,7 @@ const Canvas = ({
                                                                                 <img
                                                                                     src={previewImageUrl}
                                                                                     alt={item?.title || `Reference ${idx + 1}`}
-                                                                                    className="h-32 w-full bg-black/30 object-cover"
+                                                                                    className="aspect-square w-full bg-black/30 object-contain"
                                                                                 />
                                                                             </button>
                                                                         )}
@@ -707,7 +720,12 @@ const Canvas = ({
                     );
                     const headerPrompt = msg.prompt === 'Generating final video...' ? 'Final video generation' : msg.prompt;
                     const generationTimeline = Array.isArray(msg.generationTimeline) ? msg.generationTimeline : [];
-                    const compactGenerationTimeline = generationTimeline.slice(-3);
+                    const latestGenerationStep = generationTimeline[generationTimeline.length - 1] || null;
+                    const previousGenerationStep = generationTimeline[generationTimeline.length - 2] || null;
+                    const timelineStartMs = Number(generationTimeline[0]?.timestampMs || 0);
+                    const latestGenerationStepIndex = Math.max(0, generationTimeline.length - 1);
+                    const previousGenerationStepIndex = Math.max(0, generationTimeline.length - 2);
+                    const timelineBreathingClass = msg.isGenerating ? 'generation-timeline-breathe' : '';
                     const variantPeers = msg.variantGroupKey
                         ? messages.filter((candidate) =>
                             candidate.type === 'video' &&
@@ -748,23 +766,38 @@ const Canvas = ({
                                 </div>
 
                                 {generationTimeline.length > 0 && (
-                                    <div className="mt-2 w-full rounded-xl border border-white/10 bg-black/20 px-4 py-3">
+                                    <div className={`mt-2 w-full rounded-xl border border-white/10 bg-black/20 px-4 py-3 ${timelineBreathingClass}`}>
                                         <p className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold mb-2">Generation Timeline</p>
-                                        <div className="space-y-1.5">
-                                            {compactGenerationTimeline.map((step) => (
-                                                <div key={step.id} className="flex items-center justify-between gap-4 text-xs">
-                                                    <span className={`${step.state === 'error' ? 'text-red-300' : step.state === 'success' ? 'text-emerald-300' : 'text-gray-200'}`}>
-                                                        {toCompactText(step.label, 72)}
+                                        <div className="relative h-10 overflow-hidden">
+                                            {previousGenerationStep && (
+                                                <div className="absolute inset-x-0 -top-2 flex items-center justify-between gap-4 text-xs opacity-45">
+                                                    <span className="text-gray-300">
+                                                        {toCompactText(previousGenerationStep.label, 82)}
                                                     </span>
-                                                    <span className="text-gray-500">{step.timestamp}</span>
+                                                    <span className="text-gray-500">
+                                                        {formatTimelineElapsedSeconds({
+                                                            step: previousGenerationStep,
+                                                            stepIndex: previousGenerationStepIndex,
+                                                            timelineStartMs,
+                                                        })}
+                                                    </span>
                                                 </div>
-                                            ))}
+                                            )}
+                                            {latestGenerationStep && (
+                                                <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-4 text-xs">
+                                                    <span className={`${latestGenerationStep.state === 'error' ? 'text-red-300' : latestGenerationStep.state === 'success' ? 'text-emerald-300' : 'text-gray-200'}`}>
+                                                        {toCompactText(latestGenerationStep.label, 98)}
+                                                    </span>
+                                                    <span className="text-gray-500">
+                                                        {formatTimelineElapsedSeconds({
+                                                            step: latestGenerationStep,
+                                                            stepIndex: latestGenerationStepIndex,
+                                                            timelineStartMs,
+                                                        })}
+                                                    </span>
+                                                </div>
+                                            )}
                                         </div>
-                                        {generationTimeline.length > compactGenerationTimeline.length && (
-                                            <p className="mt-2 text-[11px] text-gray-400">
-                                                +{generationTimeline.length - compactGenerationTimeline.length} earlier update(s)
-                                            </p>
-                                        )}
                                     </div>
                                 )}
 

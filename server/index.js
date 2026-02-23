@@ -200,9 +200,28 @@ const DUNDAS_TEXT_PATTERN = /\bdundas(?:\s+life|\.life)?\b/i;
 const DUNDAS_REFERENCE_SOURCE_QUERIES = [
   { source: 'pinterest', queryPrefix: 'site:pinterest.com/pin OR site:pin.it OR site:i.pinimg.com' },
   { source: 'reddit', queryPrefix: 'site:reddit.com' },
+  { source: 'google_images', queryPrefix: '' },
 ];
 const DUNDAS_REFERENCE_REQUIRED_SOCIAL_SOURCES = ['pinterest', 'reddit'];
-const DUNDAS_MAX_REFERENCE_RESULTS = 3;
+const DUNDAS_MAX_REFERENCE_RESULTS = 4;
+const dundasImageValidatorTimeoutRaw = Number(process.env.DUNDAS_IMAGE_VALIDATOR_TIMEOUT_MS || 7000);
+const dundasImageValidatorMaxCallsRaw = Number(process.env.DUNDAS_IMAGE_VALIDATOR_MAX_CALLS || 12);
+const DUNDAS_IMAGE_VALIDATOR_TIMEOUT_MS = Math.max(
+  2500,
+  Number.isFinite(dundasImageValidatorTimeoutRaw) ? dundasImageValidatorTimeoutRaw : 7000
+);
+const DUNDAS_IMAGE_VALIDATOR_MAX_CALLS = Math.max(
+  DUNDAS_MAX_REFERENCE_RESULTS * 2,
+  Number.isFinite(dundasImageValidatorMaxCallsRaw) ? dundasImageValidatorMaxCallsRaw : 12
+);
+const DUNDAS_REFERENCE_PERSON_ANGLE_QUERIES = [
+  'single person selfie head and shoulders natural light',
+  'single person upper body portrait with face clearly visible',
+  'front camera selfie looking at camera in outdoor balcony natural background',
+  'single professional woman or man talking to camera candid',
+  'single person vlog style portrait natural daylight eye contact',
+  'single person half body phone camera portrait looking at camera no text',
+];
 const DUNDAS_REFERENCE_NEGATIVE_TOKENS = [
   'logo',
   'logos',
@@ -220,13 +239,42 @@ const DUNDAS_REFERENCE_NEGATIVE_TOKENS = [
   'illustration',
   'cartoon',
   'graphic',
+  'animal',
+  'wildlife',
+  'mouse',
+  'mice',
+  'rat',
+  'hamster',
+  'cat',
+  'dog',
+  'pet',
+  'bird',
+  'insect',
+  'landscape',
+  'cityscape',
+  'architecture',
+  'interior',
+  'car',
+  'vehicle',
+  'product',
+  'street',
+  'editorial',
+  'fashion',
+  'runway',
 ];
 const DUNDAS_REFERENCE_EXCLUSION_PATTERN = /\b(logo|logos|watermark|text|subtitle|captions?|poster|flyer|infographic|meme|quote|screenshot|vector|illustration|cartoon|graphic|banner|thumbnail|icon|overlay)\b/i;
-const DUNDAS_REFERENCE_PERSON_PATTERN = /\b(person|people|human|portrait|lifestyle|candid|photo|photography|realistic|natural|pov|selfie|outdoor|indoor)\b/i;
+const DUNDAS_REFERENCE_PERSON_PATTERN = /\b(person|people|human|portrait|selfie|headshot|upper body|half body|face|woman|man|girl|boy|adult|professional|model|subject|vlog)\b/i;
+const DUNDAS_REFERENCE_STRONG_PERSON_PATTERN = /\b(single person|selfie|headshot|head and shoulders|upper body|half body|face visible|front camera|woman|man|girl|boy|adult|professional|businesswoman|businessman|model|talking to camera)\b/i;
+const DUNDAS_REFERENCE_SELFIE_STYLE_PATTERN = /\b(selfie|headshot|head and shoulders|upper body|half body|close[-\s]?up|front camera|vlog|talking to camera|portrait)\b/i;
+const DUNDAS_REFERENCE_DIRECT_CAMERA_PATTERN = /\b(looking at camera|eye contact|front camera|selfie|talking to camera|to camera|webcam|vlog|phone camera|camera[-\s]?facing)\b/i;
+const DUNDAS_REFERENCE_SELFIE_VIDEO_PATTERN = /\b(selfie|front camera|phone camera|vlog|talking to camera|speaking to camera|self[-\s]?recorded|direct to camera|camera[-\s]?facing|eye contact)\b/i;
+const DUNDAS_REFERENCE_STYLE_NEGATIVE_PATTERN = /\b(looking away|side profile|profile view|profile shot|street photography|editorial|fashion shoot|runway|paparazzi|candid street|long shot|wide shot|full body far|from behind|back view)\b/i;
+const DUNDAS_REFERENCE_NON_PERSON_PATTERN = /\b(mouse|mice|rat|hamster|cat|dog|pet|animal|wildlife|bird|insect|landscape|cityscape|architecture|building|interior|car|vehicle|product|object|document|letter|note|ebook|book|novel|chapter|forum screenshot|tweet|poster)\b/i;
+const DUNDAS_REFERENCE_MULTI_PERSON_PATTERN = /\b(crowd|group|groups|wedding party|team photo|family reunion|class photo|many people|multiple people)\b/i;
 const PINTEREST_PIN_PATH_PATTERN = /\/pin\//i;
 const REDDIT_POST_PATH_PATTERN = /\/r\/[^/]+\/comments\/[^/]+/i;
 const REDDIT_REFERENCE_EXCLUSION_PATTERN = /\b(prompt|nanobanana|midjourney|stable diffusion|flux|workflow|tutorial)\b/i;
-const REDDIT_REFERENCE_PERSON_PATTERN = /\b(person|people|portrait|selfie|candid|lifestyle|woman|man|guy|girl|model|pov)\b/i;
+const REDDIT_REFERENCE_PERSON_PATTERN = /\b(person|people|portrait|selfie|headshot|upper body|half body|candid|lifestyle|woman|man|guy|girl|model|family|couple|pov)\b/i;
 const REDDIT_REFERENCE_PREFERRED_SUBREDDITS = new Set([
   'pics',
   'portraits',
@@ -234,6 +282,16 @@ const REDDIT_REFERENCE_PREFERRED_SUBREDDITS = new Set([
   'streetphotography',
   'photography',
 ]);
+const GOOGLE_IMAGES_BLOCKED_DOMAINS = new Set([
+  'google.com',
+  'gstatic.com',
+  'googleusercontent.com',
+  'ggpht.com',
+  'youtube.com',
+  'ytimg.com',
+]);
+const GOOGLE_IMAGES_USER_AGENT =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7_1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36';
 
 const formatTimestamp = (value) =>
   new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -322,6 +380,441 @@ const normalizeResolution = (value = '1080p') => {
   const normalized = String(value || '').trim().toLowerCase();
   if (normalized === '720p' || normalized === '1080p' || normalized === '4k') return normalized;
   return '1080p';
+};
+
+const hashToUint32 = (value = '') => {
+  const text = String(value || '');
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+};
+
+const createSeededRandom = (seedValue = '') => {
+  let state = hashToUint32(seedValue) || 0x9e3779b9;
+  return () => {
+    state += 0x6d2b79f5;
+    let mixed = state;
+    mixed = Math.imul(mixed ^ (mixed >>> 15), 1 | mixed);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+const shuffleWithSeed = (items = [], seedValue = '') => {
+  const list = Array.isArray(items) ? [...items] : [];
+  if (list.length < 2) return list;
+  const random = createSeededRandom(seedValue);
+  for (let index = list.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(random() * (index + 1));
+    [list[index], list[swapIndex]] = [list[swapIndex], list[index]];
+  }
+  return list;
+};
+
+const normalizeGeminiModelId = (value = '') =>
+  String(value || '')
+    .trim()
+    .replace(/^vertexai\//i, '')
+    .replace(/^publishers\/google\/models\//i, '')
+    .replace(/^models\//i, '')
+    .replace(/:generateContent$/i, '')
+    .trim();
+
+const resolveImageValidatorModelCandidates = () => {
+  const configured = [
+    process.env.VERTEX_IMAGE_VALIDATOR_MODEL_ID,
+    process.env.VERTEX_GEMINI_MODEL_ID,
+  ]
+    .map((value) => normalizeGeminiModelId(value))
+    .filter(Boolean);
+  return [
+    ...new Set(
+      configured.concat([
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
+        'gemini-2.0-flash',
+        'gemini-1.5-flash',
+      ])
+    ),
+  ];
+};
+
+const extractGeminiTextResponse = (payload = {}) => {
+  const candidates = Array.isArray(payload?.candidates) ? payload.candidates : [];
+  const parts = candidates.flatMap((candidate) =>
+    Array.isArray(candidate?.content?.parts) ? candidate.content.parts : []
+  );
+  return parts
+    .map((part) => String(part?.text || '').trim())
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+};
+
+const parseJsonObjectFromText = (value = '') => {
+  const raw = String(value || '').trim();
+  if (!raw) return null;
+  const candidates = [
+    raw,
+    raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim(),
+    raw.replace(/^```\s*/i, '').replace(/```$/i, '').trim(),
+  ].filter(Boolean);
+  const objectPattern = /\{[\s\S]*\}/;
+  for (const candidate of candidates) {
+    const match = candidate.match(objectPattern);
+    const toParse = String(match?.[0] || candidate).trim();
+    if (!toParse) continue;
+    try {
+      const parsed = JSON.parse(toParse);
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+};
+
+const toBooleanLike = (value) => {
+  if (typeof value === 'boolean') return value;
+  const normalized = String(value || '').trim().toLowerCase();
+  if (!normalized) return null;
+  if (['true', 'yes', '1', 'pass'].includes(normalized)) return true;
+  if (['false', 'no', '0', 'fail'].includes(normalized)) return false;
+  return null;
+};
+
+const loadReferenceImageForAnalysis = async ({
+  referenceImageUri = '',
+  referenceImageMimeType = '',
+} = {}) => {
+  const normalizedReferenceImageUri = String(referenceImageUri || '').trim();
+  const hintedMimeType = normalizeMimeTypeCandidate(referenceImageMimeType);
+  if (!normalizedReferenceImageUri) {
+    return null;
+  }
+
+  const parsedGcs = parseGcsUri(normalizedReferenceImageUri);
+  if (parsedGcs) {
+    try {
+      const file = storage.bucket(parsedGcs.bucketName).file(parsedGcs.objectPath);
+      const [buffer] = await file.download();
+      if (!buffer?.length || buffer.length > 8 * 1024 * 1024) return null;
+      const [metadata] = await file.getMetadata();
+      const contentType = normalizeMimeTypeCandidate(metadata?.contentType);
+      return {
+        buffer,
+        mimeType: contentType || hintedMimeType || 'image/jpeg',
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  const normalizedHttpUrl = normalizeHttpUrl(normalizedReferenceImageUri);
+  if (!normalizedHttpUrl) return null;
+  try {
+    const response = await fetch(normalizedHttpUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; Veo3Gen/1.0)',
+      },
+    });
+    if (!response.ok) return null;
+    const finalImageUrl = normalizeHttpUrl(String(response.url || normalizedHttpUrl).trim()) || normalizedHttpUrl;
+    const headerMimeType = String(response.headers.get('content-type') || '').trim();
+    const mimeType = resolveRemoteImageMimeType({
+      headerMimeType: hintedMimeType || headerMimeType,
+      imageUrl: finalImageUrl,
+    });
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (!buffer?.length || buffer.length > 8 * 1024 * 1024) return null;
+    return { buffer, mimeType };
+  } catch {
+    return null;
+  }
+};
+
+const deriveReferenceSearchHintWithAgent = async ({
+  referenceImageUri = '',
+  referenceImageMimeType = '',
+  projectId = '',
+  location = 'us-central1',
+}) => {
+  if (!projectId || !referenceImageUri) {
+    return {
+      searchHint: '',
+      styleTags: [],
+      confidence: 0,
+      reason: 'reference_hint_skipped',
+    };
+  }
+  const loaded = await loadReferenceImageForAnalysis({
+    referenceImageUri,
+    referenceImageMimeType,
+  });
+  if (!loaded?.buffer?.length) {
+    return {
+      searchHint: '',
+      styleTags: [],
+      confidence: 0,
+      reason: 'reference_load_failed',
+    };
+  }
+
+  try {
+    const auth = new GoogleAuth({
+      projectId,
+      scopes: ['https://www.googleapis.com/auth/cloud-platform'],
+    });
+    const client = await auth.getClient();
+    const accessToken = await client.getAccessToken();
+    const bearerToken = typeof accessToken === 'string' ? accessToken : accessToken?.token;
+    if (!bearerToken) {
+      return {
+        searchHint: '',
+        styleTags: [],
+        confidence: 0,
+        reason: 'token_unavailable',
+      };
+    }
+
+    const prompt = [
+      'You generate search keywords to find visually similar stock/social reference images.',
+      'Do not identify people or infer sensitive traits.',
+      'Focus only on visible style elements: framing, pose, background, lighting, wardrobe, camera style.',
+      'Return JSON only with keys:',
+      'search_hint (string), style_tags (array of strings), confidence (0..1), reason (string).',
+      'The search_hint should be concise and optimized for image search.',
+      'Prefer terms like: single person, selfie/front camera, head-and-shoulders or upper body, looking at camera, natural background, daylight, no text.',
+    ].join('\n');
+
+    const modelCandidates = resolveImageValidatorModelCandidates();
+    for (const modelId of modelCandidates) {
+      const endpoint = `https://${location}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${location}/publishers/google/models/${modelId}:generateContent`;
+      let response = null;
+      try {
+        response = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${bearerToken}`,
+          },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  { text: prompt },
+                  {
+                    inlineData: {
+                      mimeType: String(loaded.mimeType || 'image/jpeg').trim() || 'image/jpeg',
+                      data: loaded.buffer.toString('base64'),
+                    },
+                  },
+                ],
+              },
+            ],
+            generationConfig: {
+              temperature: 0,
+              responseMimeType: 'application/json',
+            },
+          }),
+        });
+      } catch {
+        continue;
+      }
+      if (!response?.ok) continue;
+      const payload = await response.json().catch(() => ({}));
+      const responseText = extractGeminiTextResponse(payload);
+      const parsed = parseJsonObjectFromText(responseText) || {};
+      const searchHint = String(parsed.search_hint || '').trim();
+      const styleTagsRaw = Array.isArray(parsed.style_tags) ? parsed.style_tags : [];
+      const styleTags = styleTagsRaw
+        .map((item) => String(item || '').trim().toLowerCase().replace(/\s+/g, '_'))
+        .filter(Boolean)
+        .slice(0, 8);
+      const confidence = Number(parsed.confidence || 0);
+      const reason = String(parsed.reason || '').trim();
+      return {
+        searchHint,
+        styleTags,
+        confidence: Number.isFinite(confidence) ? confidence : 0,
+        reason,
+      };
+    }
+  } catch {
+    return {
+      searchHint: '',
+      styleTags: [],
+      confidence: 0,
+      reason: 'reference_hint_error',
+    };
+  }
+
+  return {
+    searchHint: '',
+    styleTags: [],
+    confidence: 0,
+    reason: 'reference_hint_unavailable',
+  };
+};
+
+const validatePersonPovImageWithAgent = async ({
+  imageUrl = '',
+  title = '',
+  snippet = '',
+  projectId = '',
+  location = 'us-central1',
+}) => {
+  const normalizedImageUrl = normalizeHttpUrl(imageUrl);
+  if (!normalizedImageUrl || !projectId) {
+    return { accepted: null, reason: 'validator_skipped' };
+  }
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), DUNDAS_IMAGE_VALIDATOR_TIMEOUT_MS);
+  try {
+    const imageResponse = await fetch(normalizedImageUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; Veo3Gen/1.0)',
+      },
+      signal: controller.signal,
+    });
+    if (!imageResponse.ok) {
+      return { accepted: null, reason: `image_fetch_${imageResponse.status}` };
+    }
+    const finalImageUrl = normalizeHttpUrl(String(imageResponse.url || normalizedImageUrl).trim()) || normalizedImageUrl;
+    const headerMimeType = String(imageResponse.headers.get('content-type') || '').trim();
+    const mimeType = resolveRemoteImageMimeType({
+      headerMimeType,
+      imageUrl: finalImageUrl,
+    });
+    const imageBuffer = Buffer.from(await imageResponse.arrayBuffer());
+    if (!imageBuffer?.length || imageBuffer.length > 4 * 1024 * 1024) {
+      return { accepted: null, reason: 'image_payload_unusable' };
+    }
+
+    const auth = new GoogleAuth({
+      projectId,
+      scopes: ['https://www.googleapis.com/auth/cloud-platform'],
+    });
+    const client = await auth.getClient();
+    const accessToken = await client.getAccessToken();
+    const bearerToken = typeof accessToken === 'string' ? accessToken : accessToken?.token;
+    if (!bearerToken) {
+      return { accepted: null, reason: 'token_unavailable' };
+    }
+
+    const modelCandidates = resolveImageValidatorModelCandidates();
+    const evaluatorPrompt = [
+      'You validate whether an image can be used as a realistic person POV reference.',
+      'Target style: single person selfie-like portrait (head-and-shoulders or upper body), face clearly visible, natural background.',
+      'Return only strict JSON with keys: has_person, single_person, face_visible, upper_body_or_headshot, direct_eye_contact, selfie_front_camera, person_pov_fit, text_heavy, confidence, reason.',
+      'Rules:',
+      '- has_person true only if a real human person is clearly visible in frame.',
+      '- single_person true only if one person is the main visible subject.',
+      '- face_visible true only if the face is clearly visible.',
+      '- upper_body_or_headshot true only if composition is headshot/upper body/half body (not tiny full-body far away).',
+      '- direct_eye_contact true only if subject is looking toward camera (not side-looking or looking away).',
+      '- selfie_front_camera true only if framing feels selfie/front-camera/vlog style.',
+      '- person_pov_fit true only if image is suitable as person/lifestyle/portrait first-frame reference and feels selfie/front-camera friendly.',
+      '- Reject side-profile/editorial/street-photography framing even if a person is present.',
+      '- text_heavy true for screenshots, notes, webpages, memes, posters, or dominant readable text.',
+      '- If no visible person, set has_person=false and person_pov_fit=false.',
+      '- If image is mostly objects, animals, documents, or text, reject.',
+      `Title hint: ${String(title || '').trim() || 'n/a'}`,
+      `Snippet hint: ${String(snippet || '').trim() || 'n/a'}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    for (const modelId of modelCandidates) {
+      const endpoint = `https://${location}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${location}/publishers/google/models/${modelId}:generateContent`;
+      let response = null;
+      try {
+        response = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${bearerToken}`,
+          },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  { text: evaluatorPrompt },
+                  {
+                    inlineData: {
+                      mimeType,
+                      data: imageBuffer.toString('base64'),
+                    },
+                  },
+                ],
+              },
+            ],
+            generationConfig: {
+              temperature: 0,
+              responseMimeType: 'application/json',
+            },
+          }),
+          signal: controller.signal,
+        });
+      } catch {
+        continue;
+      }
+      if (!response?.ok) continue;
+      const payload = await response.json().catch(() => ({}));
+      const responseText = extractGeminiTextResponse(payload);
+      const parsed = parseJsonObjectFromText(responseText) || {};
+      const hasPerson = toBooleanLike(parsed.has_person);
+      const singlePerson = toBooleanLike(parsed.single_person);
+      const faceVisible = toBooleanLike(parsed.face_visible);
+      const upperBodyOrHeadshot = toBooleanLike(parsed.upper_body_or_headshot);
+      const directEyeContact = toBooleanLike(parsed.direct_eye_contact);
+      const selfieFrontCamera = toBooleanLike(parsed.selfie_front_camera);
+      const povFit = toBooleanLike(parsed.person_pov_fit);
+      const textHeavy = toBooleanLike(parsed.text_heavy);
+      const confidence = Number(parsed.confidence || 0);
+      const legacyAccepted = hasPerson === true && povFit === true && textHeavy !== true;
+      const strictAccepted =
+        legacyAccepted &&
+        singlePerson === true &&
+        faceVisible === true &&
+        upperBodyOrHeadshot === true &&
+        directEyeContact === true &&
+        selfieFrontCamera === true;
+      const compatibilityAccepted =
+        legacyAccepted &&
+        singlePerson === true &&
+        faceVisible === true &&
+        upperBodyOrHeadshot === true &&
+        (
+          (directEyeContact === true && selfieFrontCamera == null) ||
+          (selfieFrontCamera === true && directEyeContact == null)
+        );
+      const accepted = strictAccepted || compatibilityAccepted;
+      return {
+        accepted,
+        reason: String(parsed.reason || '').trim(),
+        confidence: Number.isFinite(confidence) ? confidence : 0,
+        hasPerson: hasPerson === true,
+        singlePerson: singlePerson === true,
+        faceVisible: faceVisible === true,
+        upperBodyOrHeadshot: upperBodyOrHeadshot === true,
+        directEyeContact: directEyeContact === true,
+        selfieFrontCamera: selfieFrontCamera === true,
+        povFit: povFit === true,
+        textHeavy: textHeavy === true,
+      };
+    }
+    return { accepted: null, reason: 'validator_model_unavailable' };
+  } catch {
+    return { accepted: null, reason: 'validator_error' };
+  } finally {
+    clearTimeout(timeoutId);
+  }
 };
 
 const stripHtmlTags = (value = '') => String(value || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
@@ -619,9 +1112,13 @@ const searchRedditReferencePosts = async ({ query = '', maxResults = 12 } = {}) 
       const title = String(post?.title || '').trim();
       const snippet = String(post?.selftext || post?.subreddit_name_prefixed || '').replace(/\s+/g, ' ').trim();
       if (REDDIT_REFERENCE_EXCLUSION_PATTERN.test(`${title} ${snippet}`)) continue;
-      const subreddit = String(post?.subreddit || '').trim().toLowerCase();
-      const hasPersonCue = REDDIT_REFERENCE_PERSON_PATTERN.test(`${title} ${snippet}`);
-      if (!REDDIT_REFERENCE_PREFERRED_SUBREDDITS.has(subreddit) && !hasPersonCue) continue;
+      const personCueScore = scoreLikelyPersonReference({
+        title,
+        snippet,
+        url: permalink,
+        imageUrl: String(post?.url_overridden_by_dest || post?.url || '').trim(),
+      });
+      if (personCueScore < 4) continue;
       const candidatePreviewImageUrl = pickFirstValidImageUrl(
         [
           post?.preview?.images?.[0]?.source?.url,
@@ -632,12 +1129,18 @@ const searchRedditReferencePosts = async ({ query = '', maxResults = 12 } = {}) 
         permalink
       );
       if (!candidatePreviewImageUrl) continue;
+      const previewScore = scoreLikelyPersonReference({
+        title,
+        snippet,
+        url: permalink,
+        imageUrl: candidatePreviewImageUrl,
+      });
       if (!isLikelyCleanPersonReference({
         title,
         snippet,
         url: permalink,
         imageUrl: candidatePreviewImageUrl,
-      })) continue;
+      }) && previewScore < 6) continue;
       seenPermalinks.add(permalinkKey);
       references.push({
         source: 'reddit',
@@ -660,7 +1163,138 @@ const isLikelyReferenceImageUrl = (value = '') => {
   return /\.(png|jpe?g|webp|avif)(\?|#|$)/i.test(normalized) || normalized.includes('i.pinimg.com');
 };
 
-const isLikelyCleanPersonReference = ({
+const isGoogleImagesBlockedDomain = (value = '') => {
+  const host = String(value || '').toLowerCase().replace(/^www\./, '');
+  if (!host) return true;
+  for (const blocked of GOOGLE_IMAGES_BLOCKED_DOMAINS) {
+    if (host === blocked || host.endsWith(`.${blocked}`)) return true;
+  }
+  return false;
+};
+
+const decodeGoogleEscapedUrl = (value = '') => {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  return decodeHtmlEntityString(
+    raw
+      .replace(/\\u003d/gi, '=')
+      .replace(/\\u0026/gi, '&')
+      .replace(/\\u002f/gi, '/')
+      .replace(/\\\//g, '/')
+  );
+};
+
+const extractGoogleImageUrlsFromHtml = (html = '', maxResults = 24) => {
+  const source = String(html || '');
+  if (!source) return [];
+  const limit = Math.max(1, Math.min(80, Number(maxResults || 24)));
+  const candidates = new Set();
+  const patterns = [
+    /https?:\/\/[^\s"'<>\\]+/gi,
+    /https?:\\\/\\\/[^\s"'<>\\]+/gi,
+  ];
+  for (const pattern of patterns) {
+    for (const match of source.matchAll(pattern)) {
+      const decoded = decodeGoogleEscapedUrl(match?.[0] || '');
+      const normalized = normalizeHttpUrl(decoded);
+      if (!normalized) continue;
+      if (!isLikelyReferenceImageUrl(normalized)) continue;
+      const domain = extractDomainFromUrl(normalized);
+      if (!domain || isGoogleImagesBlockedDomain(domain)) continue;
+      candidates.add(normalized);
+      if (candidates.size >= limit) break;
+    }
+    if (candidates.size >= limit) break;
+  }
+  return Array.from(candidates);
+};
+
+const searchGoogleImages = async (query = '', maxResults = 10) => {
+  const normalizedQuery = String(query || '').trim();
+  if (!normalizedQuery) return [];
+  const cappedLimit = Math.max(1, Math.min(24, Number(maxResults || 10)));
+  const baseQuery = `${normalizedQuery} -logo -watermark -text -meme -poster -screenshot`;
+  const endpoints = [
+    `https://www.google.com/search?q=${encodeURIComponent(baseQuery)}&tbm=isch&hl=en`,
+    `https://www.google.com/search?q=${encodeURIComponent(baseQuery)}&hl=en&udm=2`,
+  ];
+  const seen = new Set();
+  const results = [];
+  for (const endpoint of endpoints) {
+    if (results.length >= cappedLimit) break;
+    let html = '';
+    try {
+      const response = await fetch(endpoint, {
+        headers: {
+          'User-Agent': GOOGLE_IMAGES_USER_AGENT,
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      });
+      if (!response.ok) continue;
+      html = await response.text();
+    } catch {
+      continue;
+    }
+    const imageUrls = extractGoogleImageUrlsFromHtml(html, cappedLimit * 3);
+    for (const imageUrl of imageUrls) {
+      if (results.length >= cappedLimit) break;
+      const key = String(imageUrl || '').trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const domain = extractDomainFromUrl(imageUrl);
+      const personCueScore = scoreLikelyPersonReference({
+        title: 'Google Images reference',
+        snippet: normalizedQuery,
+        url: imageUrl,
+        imageUrl,
+      });
+      if (personCueScore < 3) continue;
+      results.push({
+        source: 'google_images',
+        title: 'Google Images reference',
+        url: imageUrl,
+        domain: domain || 'image',
+        snippet: normalizedQuery,
+        candidatePreviewImageUrl: imageUrl,
+        sourcePageUrl: imageUrl,
+      });
+    }
+  }
+  return results;
+};
+
+const scoreLikelyPersonReference = ({
+  title = '',
+  snippet = '',
+  url = '',
+  imageUrl = '',
+} = {}) => {
+  const combined = [title, snippet, url, imageUrl]
+    .map((value) => String(value || '').trim())
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  if (!combined) return 0;
+  if (DUNDAS_REFERENCE_EXCLUSION_PATTERN.test(combined)) return -10;
+  let score = 0;
+  const hasStrongPerson = DUNDAS_REFERENCE_STRONG_PERSON_PATTERN.test(combined);
+  const hasSelfieStyle = DUNDAS_REFERENCE_SELFIE_STYLE_PATTERN.test(combined);
+  const hasDirectCamera =
+    DUNDAS_REFERENCE_DIRECT_CAMERA_PATTERN.test(combined) ||
+    DUNDAS_REFERENCE_SELFIE_VIDEO_PATTERN.test(combined);
+  if (hasStrongPerson) score += 6;
+  if (hasSelfieStyle) score += 4;
+  if (hasDirectCamera) score += 5;
+  if (REDDIT_REFERENCE_PERSON_PATTERN.test(combined)) score += 2;
+  if (DUNDAS_REFERENCE_PERSON_PATTERN.test(combined)) score += 1;
+  if (!hasDirectCamera) score -= 2;
+  if (DUNDAS_REFERENCE_NON_PERSON_PATTERN.test(combined)) score -= 7;
+  if (DUNDAS_REFERENCE_MULTI_PERSON_PATTERN.test(combined)) score -= 4;
+  if (DUNDAS_REFERENCE_STYLE_NEGATIVE_PATTERN.test(combined)) score -= 8;
+  return score;
+};
+
+const hasStrongSelfiePersonCue = ({
   title = '',
   snippet = '',
   url = '',
@@ -673,7 +1307,26 @@ const isLikelyCleanPersonReference = ({
     .toLowerCase();
   if (!combined) return false;
   if (DUNDAS_REFERENCE_EXCLUSION_PATTERN.test(combined)) return false;
-  return DUNDAS_REFERENCE_PERSON_PATTERN.test(combined);
+  if (DUNDAS_REFERENCE_NON_PERSON_PATTERN.test(combined)) return false;
+  if (DUNDAS_REFERENCE_MULTI_PERSON_PATTERN.test(combined)) return false;
+  if (DUNDAS_REFERENCE_STYLE_NEGATIVE_PATTERN.test(combined)) return false;
+  const hasStrongPerson = DUNDAS_REFERENCE_STRONG_PERSON_PATTERN.test(combined);
+  const hasSelfieStyle = DUNDAS_REFERENCE_SELFIE_STYLE_PATTERN.test(combined);
+  const hasDirectCamera =
+    DUNDAS_REFERENCE_DIRECT_CAMERA_PATTERN.test(combined) ||
+    DUNDAS_REFERENCE_SELFIE_VIDEO_PATTERN.test(combined);
+  return hasStrongPerson && hasSelfieStyle && hasDirectCamera;
+};
+
+const isLikelyCleanPersonReference = ({
+  title = '',
+  snippet = '',
+  url = '',
+  imageUrl = '',
+} = {}) => {
+  const score = scoreLikelyPersonReference({ title, snippet, url, imageUrl });
+  if (score < 9) return false;
+  return hasStrongSelfiePersonCue({ title, snippet, url, imageUrl });
 };
 
 const extractFirstImageFromHtml = (html = '', baseUrl = '') => {
@@ -758,30 +1411,93 @@ const collectDundasVisualReferences = async ({
   prompt = '',
   userResponse = '',
   previousPlan = '',
+  referenceSearchHint = '',
+  referenceStyleTags = [],
+  preferGoogleImages = false,
   userId = '',
   bucketName = '',
   apiBaseUrl = '',
+  projectId = '',
+  location = 'us-central1',
 }) => {
-  const seed = [prompt, userResponse, previousPlan].map((value) => String(value || '').trim()).filter(Boolean).join(' ');
+  const seed = [prompt, userResponse, previousPlan, referenceSearchHint]
+    .map((value) => String(value || '').trim())
+    .filter(Boolean)
+    .join(' ');
   const normalizedSeed = seed || 'dundas life insurance client story';
-  const naturalSettingSuffix = 'realistic person POV natural background candid lifestyle photo';
+  const normalizedReferenceHint = String(referenceSearchHint || '').trim();
+  const normalizedReferenceTags = Array.isArray(referenceStyleTags)
+    ? referenceStyleTags.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 8)
+    : [];
+  const referenceTagHint = normalizedReferenceTags.join(' ');
+  const requestSeed = `${normalizedSeed}|${Date.now()}|${Math.random()}`;
+  const naturalSettingSuffix = 'realistic single person front-facing selfie video still portrait upper body face visible direct eye contact natural background no text';
   const exclusionSuffix = DUNDAS_REFERENCE_NEGATIVE_TOKENS.map((token) => `-${token}`).join(' ');
+  const sampledAngleQueries = shuffleWithSeed(
+    DUNDAS_REFERENCE_PERSON_ANGLE_QUERIES,
+    `${requestSeed}:angles`
+  ).slice(0, 3);
 
   const collected = [];
-  const sourcePriority = new Map([
-    ['pinterest', 0],
-    ['reddit', 1],
-  ]);
+  const sourcePriority = preferGoogleImages
+    ? new Map([
+      ['google_images', 0],
+      ['pinterest', 1],
+      ['reddit', 2],
+    ])
+    : new Map([
+      ['pinterest', 0],
+      ['reddit', 1],
+      ['google_images', 2],
+    ]);
   const sourceTargetMinimums = new Map(
     DUNDAS_REFERENCE_REQUIRED_SOCIAL_SOURCES.map((source) => [source, 1])
   );
-  const queryVariants = [
+  if (preferGoogleImages) {
+    sourceTargetMinimums.set('google_images', 2);
+  }
+  const queryVariants = Array.from(new Set([
     `${normalizedSeed} ${naturalSettingSuffix}`.trim(),
-    `${naturalSettingSuffix} authentic person portrait`.trim(),
-    'realistic person portrait natural background candid lifestyle'.trim(),
-  ];
+    `${normalizedSeed} single person selfie speaking to camera front camera natural light no text`.trim(),
+    'single person head and shoulders selfie portrait looking at camera phone camera natural background no text'.trim(),
+    'single person upper body selfie video still direct eye contact natural daylight no text'.trim(),
+    normalizedReferenceHint
+      ? `${normalizedReferenceHint} single person selfie portrait looking at camera natural background no text`
+      : '',
+    normalizedReferenceHint
+      ? `${normalizedSeed} ${normalizedReferenceHint} no text`
+      : '',
+    referenceTagHint
+      ? `${normalizedSeed} ${referenceTagHint} single person selfie portrait looking at camera no text`
+      : '',
+    ...sampledAngleQueries.map((angle) => `${normalizedSeed} ${String(angle || '').trim()} no text`.trim()),
+  ].filter(Boolean)));
+  const rotatedQueryVariants = shuffleWithSeed(queryVariants, `${requestSeed}:queries`);
+  const googleQueryVariants = shuffleWithSeed(rotatedQueryVariants, `${requestSeed}:google_queries`)
+    .slice(0, preferGoogleImages ? 5 : 3);
   for (const sourceConfig of DUNDAS_REFERENCE_SOURCE_QUERIES) {
-    for (const queryBase of queryVariants) {
+    const queryVariantsForSource =
+      sourceConfig.source === 'google_images' ? googleQueryVariants : rotatedQueryVariants;
+    for (const queryBase of queryVariantsForSource) {
+      if (sourceConfig.source === 'google_images') {
+        const googleResults = await searchGoogleImages(queryBase, preferGoogleImages ? 18 : 12);
+        for (const item of googleResults) {
+          const url = normalizeHttpUrl(String(item?.url || '').trim());
+          if (!url) continue;
+          const domain = extractDomainFromUrl(url);
+          if (!domain || isGoogleImagesBlockedDomain(domain)) continue;
+          collected.push({
+            source: 'google_images',
+            title: String(item?.title || 'Google Images reference').trim(),
+            url,
+            domain,
+            snippet: String(item?.snippet || '').trim(),
+            candidatePreviewImageUrl: String(item?.candidatePreviewImageUrl || url).trim(),
+            sourcePageUrl: String(item?.sourcePageUrl || url).trim(),
+          });
+        }
+        continue;
+      }
       const query = `${sourceConfig.queryPrefix} ${queryBase} ${exclusionSuffix}`.trim();
       const results = await searchDuckDuckGo(query, 10);
       for (const item of results) {
@@ -813,9 +1529,14 @@ const collectDundasVisualReferences = async ({
     (item) => String(item?.source || '').trim().toLowerCase() === 'reddit'
   ).length;
   if (existingRedditCount < DUNDAS_MAX_REFERENCE_RESULTS) {
-    const redditFallbackQuery = 'person portrait candid lifestyle natural background photo';
+    const redditFallbackQuery = (
+      sampledAngleQueries[0] ||
+      'single person front-facing selfie portrait upper body looking at camera natural background'
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
     const redditFallbackReferences = await searchRedditReferencePosts({
-      query: redditFallbackQuery,
+      query: `${redditFallbackQuery} no text`.trim(),
       maxResults: DUNDAS_MAX_REFERENCE_RESULTS * 8,
     });
     for (const item of redditFallbackReferences) {
@@ -825,7 +1546,7 @@ const collectDundasVisualReferences = async ({
 
   const deduped = [];
   const seen = new Set();
-  const prioritizedCollected = [...collected].sort((a, b) => {
+  const prioritizedCollected = shuffleWithSeed(collected, `${requestSeed}:collected`).sort((a, b) => {
     const aPriority = Number(sourcePriority.get(String(a?.source || '').toLowerCase()) ?? 9);
     const bPriority = Number(sourcePriority.get(String(b?.source || '').toLowerCase()) ?? 9);
     return aPriority - bPriority;
@@ -862,6 +1583,53 @@ const collectDundasVisualReferences = async ({
     return '';
   };
 
+  const candidateHasStrongSelfieCue = (candidate = {}) =>
+    hasStrongSelfiePersonCue({
+      title: String(candidate?.title || '').trim(),
+      snippet: String(candidate?.snippet || '').trim(),
+      url: String(candidate?.sourcePageUrl || candidate?.url || '').trim(),
+      imageUrl: String(candidate?.previewImageUrl || candidate?.sourceImageUrl || '').trim(),
+    });
+  const candidateHasRelaxedPersonCue = (candidate = {}) => {
+    const title = String(candidate?.title || '').trim();
+    const snippet = String(candidate?.snippet || '').trim();
+    const url = String(candidate?.sourcePageUrl || candidate?.url || '').trim();
+    const imageUrl = String(candidate?.previewImageUrl || candidate?.sourceImageUrl || '').trim();
+    const combined = [title, snippet, url, imageUrl]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    if (!combined) return false;
+    if (DUNDAS_REFERENCE_EXCLUSION_PATTERN.test(combined)) return false;
+    if (DUNDAS_REFERENCE_NON_PERSON_PATTERN.test(combined)) return false;
+    if (DUNDAS_REFERENCE_MULTI_PERSON_PATTERN.test(combined)) return false;
+    if (DUNDAS_REFERENCE_STYLE_NEGATIVE_PATTERN.test(combined)) return false;
+    const hasDirectCamera =
+      DUNDAS_REFERENCE_DIRECT_CAMERA_PATTERN.test(combined) ||
+      DUNDAS_REFERENCE_SELFIE_VIDEO_PATTERN.test(combined);
+    const hasPerson =
+      DUNDAS_REFERENCE_STRONG_PERSON_PATTERN.test(combined) ||
+      DUNDAS_REFERENCE_PERSON_PATTERN.test(combined) ||
+      REDDIT_REFERENCE_PERSON_PATTERN.test(combined);
+    return hasDirectCamera && hasPerson;
+  };
+  const candidatePassesMinimumHumanFilter = (candidate = {}) => {
+    const title = String(candidate?.title || '').trim();
+    const snippet = String(candidate?.snippet || '').trim();
+    const url = String(candidate?.sourcePageUrl || candidate?.url || '').trim();
+    const imageUrl = String(candidate?.previewImageUrl || candidate?.sourceImageUrl || '').trim();
+    const combined = [title, snippet, url, imageUrl]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    if (!combined) return false;
+    if (DUNDAS_REFERENCE_EXCLUSION_PATTERN.test(combined)) return false;
+    if (DUNDAS_REFERENCE_NON_PERSON_PATTERN.test(combined)) return false;
+    if (DUNDAS_REFERENCE_MULTI_PERSON_PATTERN.test(combined)) return false;
+    const score = Number(scoreLikelyPersonReference({ title, snippet, url, imageUrl }) || 0);
+    return score >= 4;
+  };
+
   const enrichedWithPreviewRaw = await Promise.all(
     deduped.map(async (item) => {
       const directUrl = normalizeHttpUrl(String(item.url || '').trim());
@@ -872,12 +1640,20 @@ const collectDundasVisualReferences = async ({
         (item.source !== 'pinterest' || isPinImgDomain(directDomain))
       );
       if (canUseDirectImage) {
-        const strictFromDirect = isLikelyCleanPersonReference({
+        const personCueScore = scoreLikelyPersonReference({
           title: item.title,
           snippet: item.snippet,
           url: directUrl,
           imageUrl: directUrl,
         });
+        const strictFromDirect =
+          personCueScore >= 9 &&
+          hasStrongSelfiePersonCue({
+            title: item.title,
+            snippet: item.snippet,
+            url: directUrl,
+            imageUrl: directUrl,
+          });
         return {
           ...item,
           title: String(item.title || 'Reference').trim(),
@@ -885,6 +1661,7 @@ const collectDundasVisualReferences = async ({
           previewImageUrl: directUrl,
           sourceImageUrl: directUrl,
           sourcePageUrl: directUrl,
+          personCueScore,
           isStrictMatch: strictFromDirect,
         };
       }
@@ -898,12 +1675,20 @@ const collectDundasVisualReferences = async ({
       if (!previewImageUrl) {
         return null;
       }
-      const isStrictMatch = isLikelyCleanPersonReference({
+      const personCueScore = scoreLikelyPersonReference({
         title,
         snippet,
         url: item.url,
         imageUrl: previewImageUrl,
       });
+      const isStrictMatch =
+        personCueScore >= 9 &&
+        hasStrongSelfiePersonCue({
+          title,
+          snippet,
+          url: item.url,
+          imageUrl: previewImageUrl,
+        });
       return {
         ...item,
         title,
@@ -911,27 +1696,121 @@ const collectDundasVisualReferences = async ({
         previewImageUrl,
         sourceImageUrl: previewImageUrl,
         sourcePageUrl: item.url,
+        personCueScore,
         isStrictMatch,
       };
     })
   );
-  const enrichedCandidates = enrichedWithPreviewRaw.filter(Boolean);
-  const orderedCandidates = [...enrichedCandidates].sort((a, b) => {
+  let enrichedCandidates = enrichedWithPreviewRaw.filter(Boolean);
+  if (enrichedCandidates.length === 0) {
+    const emergencyReferences = await searchRedditReferencePosts({
+      query: 'single person selfie looking at camera natural background no text',
+      maxResults: DUNDAS_MAX_REFERENCE_RESULTS * 4,
+    });
+    enrichedCandidates = emergencyReferences
+      .map((item) => {
+        const previewImageUrl = String(item?.candidatePreviewImageUrl || item?.previewImageUrl || '').trim();
+        if (!previewImageUrl) return null;
+        const title = String(item?.title || 'Reddit reference').trim();
+        const snippet = String(item?.snippet || '').trim();
+        const sourcePageUrl = String(item?.sourcePageUrl || item?.url || '').trim();
+        const personCueScore = scoreLikelyPersonReference({
+          title,
+          snippet,
+          url: sourcePageUrl,
+          imageUrl: previewImageUrl,
+        });
+        return {
+          ...item,
+          title,
+          snippet,
+          previewImageUrl,
+          sourceImageUrl: previewImageUrl,
+          sourcePageUrl,
+          personCueScore,
+          isStrictMatch:
+            personCueScore >= 7 &&
+            hasStrongSelfiePersonCue({
+              title,
+              snippet,
+              url: sourcePageUrl,
+              imageUrl: previewImageUrl,
+            }),
+        };
+      })
+      .filter(Boolean);
+  }
+  const strictCandidates = enrichedCandidates.filter((item) => Boolean(item?.isStrictMatch));
+  const candidatePool = strictCandidates.length > 0 ? strictCandidates : enrichedCandidates;
+  const orderedCandidates = shuffleWithSeed(candidatePool, `${requestSeed}:candidate_pool`).sort((a, b) => {
     const aPriority = Number(sourcePriority.get(String(a?.source || '').toLowerCase()) ?? 9);
     const bPriority = Number(sourcePriority.get(String(b?.source || '').toLowerCase()) ?? 9);
     if (aPriority !== bPriority) return aPriority - bPriority;
     if (Boolean(a?.isStrictMatch) !== Boolean(b?.isStrictMatch)) {
       return a?.isStrictMatch ? -1 : 1;
     }
-    return 0;
+    const aScore = Number(a?.personCueScore || 0);
+    const bScore = Number(b?.personCueScore || 0);
+    const aTieBreaker = hashToUint32(`${requestSeed}:${String(a?.url || a?.previewImageUrl || '')}`);
+    const bTieBreaker = hashToUint32(`${requestSeed}:${String(b?.url || b?.previewImageUrl || '')}`);
+    if (aScore !== bScore) {
+      if (Math.abs(aScore - bScore) <= 2) return aTieBreaker - bTieBreaker;
+      return bScore - aScore;
+    }
+    return aTieBreaker - bTieBreaker;
   });
   const picked = [];
   const pickedKeys = new Set();
   const pickedBySource = new Map();
-  const pushCandidate = (candidate) => {
+  const imageValidationCache = new Map();
+  let imageValidationCalls = 0;
+  const shouldKeepCandidate = async (candidate) => {
+    const imageUrl = String(candidate?.previewImageUrl || candidate?.sourceImageUrl || '').trim();
+    const cacheKey = imageUrl.toLowerCase();
+    const candidateHasStrongCue = candidateHasStrongSelfieCue(candidate);
+    const fallbackAccepted =
+      candidateHasStrongCue && Number(candidate?.personCueScore || 0) >= 10;
+    if (!cacheKey) return fallbackAccepted;
+    if (imageValidationCache.has(cacheKey)) {
+      return imageValidationCache.get(cacheKey);
+    }
+    if (!projectId || imageValidationCalls >= DUNDAS_IMAGE_VALIDATOR_MAX_CALLS) {
+      imageValidationCache.set(cacheKey, fallbackAccepted);
+      return fallbackAccepted;
+    }
+    imageValidationCalls += 1;
+    const validation = await validatePersonPovImageWithAgent({
+      imageUrl,
+      title: String(candidate?.title || '').trim(),
+      snippet: String(candidate?.snippet || '').trim(),
+      projectId,
+      location,
+    });
+    const accepted = validation?.accepted === true
+      ? (
+        validation?.singlePerson === true &&
+        validation?.faceVisible === true &&
+        validation?.upperBodyOrHeadshot === true &&
+        validation?.directEyeContact === true &&
+        (validation?.selfieFrontCamera === true || candidateHasStrongCue)
+      )
+      : validation?.accepted === false
+        ? false
+        : fallbackAccepted;
+    imageValidationCache.set(cacheKey, accepted);
+    if (!accepted) {
+      console.info(
+        `[DundasRefs] Rejected candidate without person POV: ${String(candidate?.title || 'Reference').slice(0, 80)}`
+      );
+    }
+    return accepted;
+  };
+  const pushCandidate = async (candidate) => {
     if (!candidate || picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) return;
     const key = String(candidate?.url || '').trim().toLowerCase();
     if (!key || pickedKeys.has(key)) return;
+    const accepted = await shouldKeepCandidate(candidate);
+    if (!accepted) return;
     pickedKeys.add(key);
     picked.push(candidate);
     const source = String(candidate?.source || '').trim().toLowerCase();
@@ -943,12 +1822,66 @@ const collectDundasVisualReferences = async ({
       if (String(candidate?.source || '').trim().toLowerCase() !== source) continue;
       const sourceCount = Number(pickedBySource.get(source) || 0);
       if (sourceCount >= minimumCount) break;
-      pushCandidate(candidate);
+      await pushCandidate(candidate);
     }
   }
   for (const candidate of orderedCandidates) {
     if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
-    pushCandidate(candidate);
+    await pushCandidate(candidate);
+  }
+  if (picked.length === 0) {
+    for (const candidate of orderedCandidates) {
+      if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
+      const score = Number(candidate?.personCueScore || 0);
+      if (score < 9) continue;
+      if (!candidateHasStrongSelfieCue(candidate)) continue;
+      const key = String(candidate?.url || '').trim().toLowerCase();
+      if (!key || pickedKeys.has(key)) continue;
+      pickedKeys.add(key);
+      picked.push(candidate);
+      const source = String(candidate?.source || '').trim().toLowerCase();
+      pickedBySource.set(source, Number(pickedBySource.get(source) || 0) + 1);
+    }
+  }
+  if (picked.length === 0) {
+    for (const candidate of orderedCandidates) {
+      if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
+      const score = Number(candidate?.personCueScore || 0);
+      if (score < 7) continue;
+      if (!candidateHasRelaxedPersonCue(candidate)) continue;
+      const key = String(candidate?.url || '').trim().toLowerCase();
+      if (!key || pickedKeys.has(key)) continue;
+      pickedKeys.add(key);
+      picked.push(candidate);
+      const source = String(candidate?.source || '').trim().toLowerCase();
+      pickedBySource.set(source, Number(pickedBySource.get(source) || 0) + 1);
+    }
+  }
+  if (picked.length === 0) {
+    for (const candidate of orderedCandidates) {
+      if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
+      if (!candidatePassesMinimumHumanFilter(candidate)) continue;
+      const key = String(candidate?.url || '').trim().toLowerCase();
+      if (!key || pickedKeys.has(key)) continue;
+      pickedKeys.add(key);
+      picked.push(candidate);
+      const source = String(candidate?.source || '').trim().toLowerCase();
+      pickedBySource.set(source, Number(pickedBySource.get(source) || 0) + 1);
+    }
+  }
+  if (picked.length === 0) {
+    for (const candidate of enrichedCandidates) {
+      if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
+      const previewImageUrl = String(candidate?.previewImageUrl || '').trim();
+      if (!previewImageUrl) continue;
+      if (!candidatePassesMinimumHumanFilter(candidate)) continue;
+      const key = String(candidate?.url || '').trim().toLowerCase() || previewImageUrl.toLowerCase();
+      if (pickedKeys.has(key)) continue;
+      pickedKeys.add(key);
+      picked.push(candidate);
+      const source = String(candidate?.source || '').trim().toLowerCase();
+      pickedBySource.set(source, Number(pickedBySource.get(source) || 0) + 1);
+    }
   }
   const enrichedWithPreview = picked.slice(0, DUNDAS_MAX_REFERENCE_RESULTS);
 
@@ -995,6 +1928,7 @@ const collectDundasVisualReferences = async ({
     const directImageUrl = String(item.sourceImageUrl || item.previewImageUrl || item.url || '').trim();
     const source = String(item.source || '').trim().toLowerCase();
     const resolvedUrl = sourcePageUrl || directImageUrl;
+    const sourceLabel = source === 'google_images' ? 'google images' : (source || 'web');
     const sourceDomain =
       source === 'pinterest'
         ? 'pinterest.com'
@@ -1006,8 +1940,8 @@ const collectDundasVisualReferences = async ({
       title: item.title || `Reference ${index + 1}`,
       url: resolvedUrl,
       domain: sourceDomain,
-      reason: `${source || 'web'} cue for realistic person POV in natural background.`,
-      style_tags: ['realistic', 'person_pov', 'natural_background'],
+      reason: `${sourceLabel} cue for realistic person POV in natural background.`,
+      style_tags: Array.from(new Set(['realistic', 'person_pov', 'natural_background', ...normalizedReferenceTags])),
       previewImageUrl: String(item.previewImageUrl || directImageUrl).trim(),
       imageGcsUri: String(item.imageGcsUri || '').trim(),
       imageMimeType: String(item.imageMimeType || '').trim(),
@@ -3806,12 +4740,14 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
     voiceStyle,
     referenceImageUri: rawReferenceImageUri,
     referenceImageMimeType: rawReferenceImageMimeType,
+    referenceImageAutoConsent: rawReferenceImageAutoConsent,
     conversationId = 'default',
   } =
     req.body ?? {};
 
   const referenceImageUri = String(rawReferenceImageUri || '').trim();
   const referenceImageMimeType = String(rawReferenceImageMimeType || '').trim();
+  const referenceImageAutoConsent = toBoolean(rawReferenceImageAutoConsent);
   let effectiveReferenceImageUri = referenceImageUri;
   let effectiveReferenceImageMimeType = referenceImageMimeType;
   const normalizedResolution = normalizeResolution(resolution || '1080p');
@@ -3874,7 +4810,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
   let workflowProfile = isDundasWorkflow ? 'dundas_life' : 'standard';
   let workflowContext = '';
   let workflowCollectionItems = [];
-  let autoReferenceFrameConsent = false;
+  let autoReferenceFrameConsent = Boolean(referenceImageUri) && referenceImageAutoConsent;
   let memoryRows = [];
   let memoryContext = '';
   const estimatedCredits = estimateGenerationCredits({
@@ -3977,24 +4913,100 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
 
     if (isDundasWorkflow) {
       const bucketName = parseBucketFromOutputUri();
-      workflowCollectionItems = await collectDundasVisualReferences({
-        prompt,
-        userResponse,
-        previousPlan,
-        userId,
-        bucketName,
-        apiBaseUrl: buildApiBaseUrl(req),
-      });
-      const collectionLines = workflowCollectionItems
-        .map((item, index) => `${index + 1}. ${item.title} (${item.domain})`)
-        .join('\n');
-      workflowContext = [
-        'Dundas workflow detected.',
-        'Visual target: realistic person POV in natural background.',
-        collectionLines ? `Collected web references:\n${collectionLines}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
+      const apiBaseUrl = buildApiBaseUrl(req);
+      const hasProvidedReferenceImage = Boolean(effectiveReferenceImageUri);
+      if (!hasProvidedReferenceImage) {
+        workflowCollectionItems = await collectDundasVisualReferences({
+          prompt,
+          userResponse,
+          previousPlan,
+          userId,
+          bucketName,
+          apiBaseUrl,
+          projectId,
+          location,
+        });
+        const collectionLines = workflowCollectionItems
+          .map((item, index) => `${index + 1}. ${item.title} (${item.domain})`)
+          .join('\n');
+        workflowContext = [
+          'Dundas workflow detected.',
+          'Visual target: realistic person POV in natural background.',
+          collectionLines ? `Collected web references:\n${collectionLines}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      } else {
+        const referencePreviewUrl = effectiveReferenceImageUri && parseGcsUri(effectiveReferenceImageUri)
+          ? `${apiBaseUrl}/api/reference-image-file?gcsUri=${encodeURIComponent(effectiveReferenceImageUri)}`
+          : normalizeHttpUrl(effectiveReferenceImageUri);
+        const referenceHint = await deriveReferenceSearchHintWithAgent({
+          referenceImageUri: effectiveReferenceImageUri,
+          referenceImageMimeType: effectiveReferenceImageMimeType,
+          projectId,
+          location,
+        });
+        const similarCollectionItems = await collectDundasVisualReferences({
+          prompt,
+          userResponse,
+          previousPlan,
+          referenceSearchHint: referenceHint.searchHint,
+          referenceStyleTags: Array.isArray(referenceHint.styleTags) ? referenceHint.styleTags : [],
+          preferGoogleImages: true,
+          userId,
+          bucketName,
+          apiBaseUrl,
+          projectId,
+          location,
+        });
+        const selectedReferenceCard = {
+          rank: 1,
+          title: 'Active selected reference image',
+          url: effectiveReferenceImageUri || '',
+          domain: 'reference',
+          reason: 'User-provided reference image used to find similar web images.',
+          style_tags: Array.from(
+            new Set(['selected_reference', 'person_pov'].concat(
+              Array.isArray(referenceHint.styleTags) ? referenceHint.styleTags : []
+            ))
+          ),
+          previewImageUrl: referencePreviewUrl || '',
+          imageGcsUri: effectiveReferenceImageUri || '',
+          imageMimeType: effectiveReferenceImageMimeType || 'image/jpeg',
+          imageSource: 'user_reference',
+          sourcePageUrl: effectiveReferenceImageUri || '',
+        };
+        workflowCollectionItems = [selectedReferenceCard]
+          .concat(
+            (Array.isArray(similarCollectionItems) ? similarCollectionItems : [])
+              .filter((item) => {
+                const itemPreview = String(item?.previewImageUrl || '').trim().toLowerCase();
+                const itemUrl = String(item?.url || '').trim().toLowerCase();
+                const refPreview = String(referencePreviewUrl || '').trim().toLowerCase();
+                const refUri = String(effectiveReferenceImageUri || '').trim().toLowerCase();
+                if (!itemPreview && !itemUrl) return false;
+                if (refPreview && itemPreview === refPreview) return false;
+                if (refUri && (itemUrl === refUri || itemPreview === refUri)) return false;
+                return true;
+              })
+              .slice(0, Math.max(0, DUNDAS_MAX_REFERENCE_RESULTS - 1))
+          )
+          .map((item, index) => ({
+            ...item,
+            rank: index + 1,
+          }));
+        const collectionLines = workflowCollectionItems
+          .map((item, index) => `${index + 1}. ${item.title} (${item.domain})`)
+          .join('\n');
+        workflowContext = [
+          'Dundas workflow detected.',
+          'Using user-selected reference image to find similar web references.',
+          referenceHint.searchHint ? `Reference-derived search hint: ${referenceHint.searchHint}` : '',
+          collectionLines ? `Collected web references:\n${collectionLines}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      }
 
       const shouldAutoGenerateDundasFirstFrame =
         Boolean(userId) &&
@@ -4152,6 +5164,15 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       throw new Error('Agent returned an invalid response payload');
     }
 
+    const metadataCollectionItems = Array.isArray(result?.metadata?.collection_items)
+      ? result.metadata.collection_items
+      : [];
+    const fallbackWorkflowCollectionItems = Array.isArray(workflowCollectionItems)
+      ? workflowCollectionItems
+      : [];
+    const resolvedCollectionItems =
+      metadataCollectionItems.length > 0 ? metadataCollectionItems : fallbackWorkflowCollectionItems;
+
     // Check result type
     if (result.type === 'plan') {
       await addAgentMemoryEntry({
@@ -4185,7 +5206,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         isProfessionalEmail: professionalEmail,
         workflowProfile,
         buildProcess: Array.isArray(result?.metadata?.build_process) ? result.metadata.build_process : [],
-        collectionItems: Array.isArray(result?.metadata?.collection_items) ? result.metadata.collection_items : [],
+        collectionItems: resolvedCollectionItems,
         model: veoModelId,
         modelAutoUpgradedForAudio,
         missingFields: Array.isArray(result?.metadata?.missing_fields) ? result.metadata.missing_fields : [],
@@ -4268,7 +5289,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         agentMode: result?.metadata?.agent_mode || effectiveAgentMode,
         isProfessionalEmail: professionalEmail,
         workflowProfile,
-        collectionItems: Array.isArray(result?.metadata?.collection_items) ? result.metadata.collection_items : [],
+        collectionItems: resolvedCollectionItems,
         model: veoModelId,
         modelAutoUpgradedForAudio,
         grounding: {

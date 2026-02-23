@@ -291,6 +291,11 @@ const GOOGLE_IMAGES_BLOCKED_DOMAINS = new Set([
   'youtube.com',
   'ytimg.com',
 ]);
+const DUNDAS_EMERGENCY_REFERENCE_IMAGE_URLS = [
+  'https://images.pexels.com/photos/774909/pexels-photo-774909.jpeg?auto=compress&cs=tinysrgb&w=1600',
+  'https://images.pexels.com/photos/415829/pexels-photo-415829.jpeg?auto=compress&cs=tinysrgb&w=1600',
+  'https://images.pexels.com/photos/3760857/pexels-photo-3760857.jpeg?auto=compress&cs=tinysrgb&w=1600',
+];
 const GOOGLE_IMAGES_USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7_1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36';
 
@@ -2016,6 +2021,87 @@ const collectDundasVisualReferences = async ({
       pickedBySource.set(source, Number(pickedBySource.get(source) || 0) + 1);
     }
   }
+  if (picked.length === 0) {
+    const explicitGoogleFallback = await searchGoogleImages(
+      'single person selfie portrait looking at camera natural background no text',
+      24
+    );
+    for (const item of explicitGoogleFallback) {
+      if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
+      const imageUrl = String(item?.candidatePreviewImageUrl || item?.url || '').trim();
+      if (!imageUrl) continue;
+      const candidate = {
+        ...item,
+        source: 'google_images',
+        title: String(item?.title || 'Google Images emergency reference').trim(),
+        snippet: String(item?.snippet || 'single person selfie portrait').trim(),
+        previewImageUrl: imageUrl,
+        sourceImageUrl: imageUrl,
+        sourcePageUrl: String(item?.sourcePageUrl || item?.url || imageUrl).trim(),
+      };
+      if (!candidatePassesBroadPersonFilter(candidate)) continue;
+      const key = String(candidate?.url || imageUrl).trim().toLowerCase();
+      if (!key || pickedKeys.has(key)) continue;
+      pickedKeys.add(key);
+      picked.push(candidate);
+      pickedBySource.set('google_images', Number(pickedBySource.get('google_images') || 0) + 1);
+    }
+  }
+  if (picked.length === 0) {
+    const stockFallbackQuery = [
+      '(site:pexels.com OR site:unsplash.com)',
+      'single person selfie portrait looking at camera natural background no text',
+    ].join(' ');
+    const stockResults = await searchDuckDuckGo(stockFallbackQuery, 12);
+    for (const item of stockResults) {
+      if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
+      const sourcePageUrl = normalizeHttpUrl(String(item?.url || '').trim());
+      if (!sourcePageUrl) continue;
+      const metadata = await fetchUrlMetadata(sourcePageUrl);
+      const previewImageUrl = pickFirstValidImageUrl([metadata?.image], sourcePageUrl);
+      if (!previewImageUrl) continue;
+      const candidate = {
+        source: 'stock_fallback',
+        title: String(item?.title || metadata?.title || 'Stock portrait reference').trim(),
+        snippet: String(item?.snippet || metadata?.description || '').trim(),
+        url: sourcePageUrl,
+        sourcePageUrl,
+        previewImageUrl,
+        sourceImageUrl: previewImageUrl,
+        domain: extractDomainFromUrl(sourcePageUrl),
+      };
+      if (!candidatePassesBroadPersonFilter(candidate)) continue;
+      const key = String(candidate?.url || previewImageUrl).trim().toLowerCase();
+      if (!key || pickedKeys.has(key)) continue;
+      pickedKeys.add(key);
+      picked.push(candidate);
+      const source = String(candidate?.source || '').trim().toLowerCase();
+      pickedBySource.set(source, Number(pickedBySource.get(source) || 0) + 1);
+    }
+  }
+  if (picked.length === 0) {
+    for (const imageUrl of DUNDAS_EMERGENCY_REFERENCE_IMAGE_URLS) {
+      if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
+      const normalizedImageUrl = normalizeHttpUrl(imageUrl);
+      if (!normalizedImageUrl) continue;
+      const key = normalizedImageUrl.toLowerCase();
+      if (pickedKeys.has(key)) continue;
+      pickedKeys.add(key);
+      picked.push({
+        source: 'emergency_fallback',
+        title: 'Emergency portrait reference',
+        snippet: 'single person selfie portrait looking at camera natural background',
+        url: normalizedImageUrl,
+        sourcePageUrl: normalizedImageUrl,
+        previewImageUrl: normalizedImageUrl,
+        sourceImageUrl: normalizedImageUrl,
+        domain: extractDomainFromUrl(normalizedImageUrl),
+        personCueScore: 7,
+        isStrictMatch: false,
+      });
+      pickedBySource.set('emergency_fallback', Number(pickedBySource.get('emergency_fallback') || 0) + 1);
+    }
+  }
   await ensureGoogleCoverage();
   const enrichedWithPreview = picked.slice(0, DUNDAS_MAX_REFERENCE_RESULTS);
 
@@ -2068,6 +2154,10 @@ const collectDundasVisualReferences = async ({
         ? 'pinterest.com'
         : source === 'reddit'
           ? 'reddit.com'
+          : source === 'stock_fallback'
+            ? 'stock'
+            : source === 'emergency_fallback'
+              ? 'fallback'
           : extractDomainFromUrl(resolvedUrl) || item.domain || extractDomainFromUrl(directImageUrl);
     return {
       rank: index + 1,

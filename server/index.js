@@ -269,6 +269,7 @@ const DUNDAS_REFERENCE_SELFIE_STYLE_PATTERN = /\b(selfie|headshot|head and shoul
 const DUNDAS_REFERENCE_DIRECT_CAMERA_PATTERN = /\b(looking at camera|eye contact|front camera|selfie|talking to camera|to camera|webcam|vlog|phone camera|camera[-\s]?facing)\b/i;
 const DUNDAS_REFERENCE_SELFIE_VIDEO_PATTERN = /\b(selfie|front camera|phone camera|vlog|talking to camera|speaking to camera|self[-\s]?recorded|direct to camera|camera[-\s]?facing|eye contact)\b/i;
 const DUNDAS_REFERENCE_STYLE_NEGATIVE_PATTERN = /\b(looking away|side profile|profile view|profile shot|street photography|editorial|fashion shoot|runway|paparazzi|candid street|long shot|wide shot|full body far|from behind|back view)\b/i;
+const DUNDAS_REFERENCE_SCENE_NEGATIVE_PATTERN = /\b(sink|drain|pebble|pebbles|stone|stones|pipe|faucet|toilet|bathtub|bathroom fixture|kitchen sink|garbage disposal)\b/i;
 const DUNDAS_REFERENCE_NON_PERSON_PATTERN = /\b(mouse|mice|rat|hamster|cat|dog|pet|animal|wildlife|bird|insect|landscape|cityscape|architecture|building|interior|car|vehicle|product|object|document|letter|note|ebook|book|novel|chapter|forum screenshot|tweet|poster)\b/i;
 const DUNDAS_REFERENCE_MULTI_PERSON_PATTERN = /\b(crowd|group|groups|wedding party|team photo|family reunion|class photo|many people|multiple people)\b/i;
 const PINTEREST_PIN_PATH_PATTERN = /\/pin\//i;
@@ -1450,12 +1451,15 @@ const collectDundasVisualReferences = async ({
       ['reddit', 1],
       ['google_images', 2],
     ]);
-  const sourceTargetMinimums = new Map(
-    DUNDAS_REFERENCE_REQUIRED_SOCIAL_SOURCES.map((source) => [source, 1])
-  );
-  if (preferGoogleImages) {
-    sourceTargetMinimums.set('google_images', 2);
-  }
+  const sourceTargetMinimums = preferGoogleImages
+    ? new Map([
+      ['google_images', 2],
+      ['pinterest', 0],
+      ['reddit', 0],
+    ])
+    : new Map(
+      DUNDAS_REFERENCE_REQUIRED_SOCIAL_SOURCES.map((source) => [source, 1])
+    );
   const queryVariants = Array.from(new Set([
     `${normalizedSeed} ${naturalSettingSuffix}`.trim(),
     `${normalizedSeed} single person selfie speaking to camera front camera natural light no text`.trim(),
@@ -1626,8 +1630,30 @@ const collectDundasVisualReferences = async ({
     if (DUNDAS_REFERENCE_EXCLUSION_PATTERN.test(combined)) return false;
     if (DUNDAS_REFERENCE_NON_PERSON_PATTERN.test(combined)) return false;
     if (DUNDAS_REFERENCE_MULTI_PERSON_PATTERN.test(combined)) return false;
+    if (DUNDAS_REFERENCE_SCENE_NEGATIVE_PATTERN.test(combined)) return false;
+    const hasDirectCamera =
+      DUNDAS_REFERENCE_DIRECT_CAMERA_PATTERN.test(combined) ||
+      DUNDAS_REFERENCE_SELFIE_VIDEO_PATTERN.test(combined);
+    const hasPerson =
+      DUNDAS_REFERENCE_STRONG_PERSON_PATTERN.test(combined) ||
+      DUNDAS_REFERENCE_PERSON_PATTERN.test(combined) ||
+      REDDIT_REFERENCE_PERSON_PATTERN.test(combined);
+    const hasSelfieStyle = DUNDAS_REFERENCE_SELFIE_STYLE_PATTERN.test(combined);
     const score = Number(scoreLikelyPersonReference({ title, snippet, url, imageUrl }) || 0);
-    return score >= 4;
+    return score >= 6 && hasDirectCamera && hasPerson && hasSelfieStyle;
+  };
+  const candidatePassesEmergencyVisualFilter = (candidate = {}) => {
+    if (!candidatePassesMinimumHumanFilter(candidate)) return false;
+    const title = String(candidate?.title || '').trim();
+    const snippet = String(candidate?.snippet || '').trim();
+    const url = String(candidate?.sourcePageUrl || candidate?.url || '').trim();
+    const imageUrl = String(candidate?.previewImageUrl || candidate?.sourceImageUrl || '').trim();
+    const score = Number(scoreLikelyPersonReference({ title, snippet, url, imageUrl }) || 0);
+    if (score < 7) return false;
+    return (
+      hasStrongSelfiePersonCue({ title, snippet, url, imageUrl }) ||
+      candidateHasRelaxedPersonCue(candidate)
+    );
   };
 
   const enrichedWithPreviewRaw = await Promise.all(
@@ -1816,6 +1842,73 @@ const collectDundasVisualReferences = async ({
     const source = String(candidate?.source || '').trim().toLowerCase();
     pickedBySource.set(source, Number(pickedBySource.get(source) || 0) + 1);
   };
+  const pushGoogleCandidateWithPriority = async (candidate) => {
+    if (!candidate) return false;
+    const source = String(candidate?.source || '').trim().toLowerCase();
+    if (source !== 'google_images') return false;
+    const key = String(candidate?.url || '').trim().toLowerCase();
+    if (!key || pickedKeys.has(key)) return false;
+    const accepted = await shouldKeepCandidate(candidate);
+    if (!accepted) return false;
+
+    if (picked.length < DUNDAS_MAX_REFERENCE_RESULTS) {
+      pickedKeys.add(key);
+      picked.push(candidate);
+      pickedBySource.set(source, Number(pickedBySource.get(source) || 0) + 1);
+      return true;
+    }
+
+    let replaceIndex = -1;
+    let replaceScore = Number.POSITIVE_INFINITY;
+    for (let index = 0; index < picked.length; index += 1) {
+      const existing = picked[index];
+      const existingSource = String(existing?.source || '').trim().toLowerCase();
+      if (existingSource === 'google_images') continue;
+      const score = Number(existing?.personCueScore || 0);
+      if (score < replaceScore) {
+        replaceScore = score;
+        replaceIndex = index;
+      }
+    }
+    if (replaceIndex < 0) return false;
+
+    const removed = picked[replaceIndex];
+    const removedKey = String(removed?.url || '').trim().toLowerCase();
+    const removedSource = String(removed?.source || '').trim().toLowerCase();
+    if (removedKey) pickedKeys.delete(removedKey);
+    if (removedSource) {
+      const nextCount = Math.max(0, Number(pickedBySource.get(removedSource) || 0) - 1);
+      pickedBySource.set(removedSource, nextCount);
+    }
+
+    picked[replaceIndex] = candidate;
+    pickedKeys.add(key);
+    pickedBySource.set(source, Number(pickedBySource.get(source) || 0) + 1);
+    return true;
+  };
+  const ensureGoogleCoverage = async () => {
+    if (!preferGoogleImages) return;
+    const googleTarget = Math.min(2, DUNDAS_MAX_REFERENCE_RESULTS);
+    let googleCount = Number(pickedBySource.get('google_images') || 0);
+    if (googleCount >= googleTarget) return;
+
+    for (const candidate of orderedCandidates) {
+      if (googleCount >= googleTarget) break;
+      if (String(candidate?.source || '').trim().toLowerCase() !== 'google_images') continue;
+      if (!candidatePassesMinimumHumanFilter(candidate)) continue;
+      const added = await pushGoogleCandidateWithPriority(candidate);
+      if (added) googleCount = Number(pickedBySource.get('google_images') || 0);
+    }
+    if (googleCount >= googleTarget) return;
+
+    for (const candidate of enrichedCandidates) {
+      if (googleCount >= googleTarget) break;
+      if (String(candidate?.source || '').trim().toLowerCase() !== 'google_images') continue;
+      if (!candidatePassesMinimumHumanFilter(candidate)) continue;
+      const added = await pushGoogleCandidateWithPriority(candidate);
+      if (added) googleCount = Number(pickedBySource.get('google_images') || 0);
+    }
+  };
   for (const [source, minimumCount] of sourceTargetMinimums.entries()) {
     for (const candidate of orderedCandidates) {
       if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
@@ -1829,18 +1922,14 @@ const collectDundasVisualReferences = async ({
     if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
     await pushCandidate(candidate);
   }
+  await ensureGoogleCoverage();
   if (picked.length === 0) {
     for (const candidate of orderedCandidates) {
       if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
       const score = Number(candidate?.personCueScore || 0);
       if (score < 9) continue;
       if (!candidateHasStrongSelfieCue(candidate)) continue;
-      const key = String(candidate?.url || '').trim().toLowerCase();
-      if (!key || pickedKeys.has(key)) continue;
-      pickedKeys.add(key);
-      picked.push(candidate);
-      const source = String(candidate?.source || '').trim().toLowerCase();
-      pickedBySource.set(source, Number(pickedBySource.get(source) || 0) + 1);
+      await pushCandidate(candidate);
     }
   }
   if (picked.length === 0) {
@@ -1849,24 +1938,14 @@ const collectDundasVisualReferences = async ({
       const score = Number(candidate?.personCueScore || 0);
       if (score < 7) continue;
       if (!candidateHasRelaxedPersonCue(candidate)) continue;
-      const key = String(candidate?.url || '').trim().toLowerCase();
-      if (!key || pickedKeys.has(key)) continue;
-      pickedKeys.add(key);
-      picked.push(candidate);
-      const source = String(candidate?.source || '').trim().toLowerCase();
-      pickedBySource.set(source, Number(pickedBySource.get(source) || 0) + 1);
+      await pushCandidate(candidate);
     }
   }
   if (picked.length === 0) {
     for (const candidate of orderedCandidates) {
       if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
       if (!candidatePassesMinimumHumanFilter(candidate)) continue;
-      const key = String(candidate?.url || '').trim().toLowerCase();
-      if (!key || pickedKeys.has(key)) continue;
-      pickedKeys.add(key);
-      picked.push(candidate);
-      const source = String(candidate?.source || '').trim().toLowerCase();
-      pickedBySource.set(source, Number(pickedBySource.get(source) || 0) + 1);
+      await pushCandidate(candidate);
     }
   }
   if (picked.length === 0) {
@@ -1875,14 +1954,33 @@ const collectDundasVisualReferences = async ({
       const previewImageUrl = String(candidate?.previewImageUrl || '').trim();
       if (!previewImageUrl) continue;
       if (!candidatePassesMinimumHumanFilter(candidate)) continue;
-      const key = String(candidate?.url || '').trim().toLowerCase() || previewImageUrl.toLowerCase();
-      if (pickedKeys.has(key)) continue;
+      await pushCandidate(candidate);
+    }
+  }
+  if (picked.length === 0) {
+    const emergencyPool = preferGoogleImages
+      ? orderedCandidates
+        .filter((candidate) => String(candidate?.source || '').trim().toLowerCase() === 'google_images')
+        .concat(
+          enrichedCandidates.filter((candidate) => String(candidate?.source || '').trim().toLowerCase() === 'google_images'),
+          orderedCandidates,
+          enrichedCandidates
+        )
+      : orderedCandidates.concat(enrichedCandidates);
+    for (const candidate of emergencyPool) {
+      if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
+      const previewImageUrl = String(candidate?.previewImageUrl || candidate?.sourceImageUrl || '').trim();
+      if (!previewImageUrl) continue;
+      if (!candidatePassesEmergencyVisualFilter(candidate)) continue;
+      const key = String(candidate?.url || previewImageUrl).trim().toLowerCase();
+      if (!key || pickedKeys.has(key)) continue;
       pickedKeys.add(key);
       picked.push(candidate);
       const source = String(candidate?.source || '').trim().toLowerCase();
       pickedBySource.set(source, Number(pickedBySource.get(source) || 0) + 1);
     }
   }
+  await ensureGoogleCoverage();
   const enrichedWithPreview = picked.slice(0, DUNDAS_MAX_REFERENCE_RESULTS);
 
   const enriched = await Promise.all(

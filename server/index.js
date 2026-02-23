@@ -1642,13 +1642,41 @@ const collectDundasVisualReferences = async ({
     const score = Number(scoreLikelyPersonReference({ title, snippet, url, imageUrl }) || 0);
     return score >= 6 && hasDirectCamera && hasPerson && hasSelfieStyle;
   };
-  const candidatePassesEmergencyVisualFilter = (candidate = {}) => {
-    if (!candidatePassesMinimumHumanFilter(candidate)) return false;
+  const candidatePassesBroadPersonFilter = (candidate = {}) => {
+    const source = String(candidate?.source || '').trim().toLowerCase();
     const title = String(candidate?.title || '').trim();
     const snippet = String(candidate?.snippet || '').trim();
     const url = String(candidate?.sourcePageUrl || candidate?.url || '').trim();
     const imageUrl = String(candidate?.previewImageUrl || candidate?.sourceImageUrl || '').trim();
+    const combined = [title, snippet, url, imageUrl]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    if (!combined) return false;
+    if (DUNDAS_REFERENCE_EXCLUSION_PATTERN.test(combined)) return false;
+    if (DUNDAS_REFERENCE_NON_PERSON_PATTERN.test(combined)) return false;
+    if (DUNDAS_REFERENCE_MULTI_PERSON_PATTERN.test(combined)) return false;
+    if (DUNDAS_REFERENCE_SCENE_NEGATIVE_PATTERN.test(combined)) return false;
+    if (DUNDAS_REFERENCE_STYLE_NEGATIVE_PATTERN.test(combined)) return false;
     const score = Number(scoreLikelyPersonReference({ title, snippet, url, imageUrl }) || 0);
+    const hasPerson =
+      DUNDAS_REFERENCE_STRONG_PERSON_PATTERN.test(combined) ||
+      DUNDAS_REFERENCE_PERSON_PATTERN.test(combined) ||
+      REDDIT_REFERENCE_PERSON_PATTERN.test(combined);
+    if (source === 'google_images') {
+      return score >= 5;
+    }
+    return score >= 6 && hasPerson;
+  };
+  const candidatePassesEmergencyVisualFilter = (candidate = {}) => {
+    if (!candidatePassesBroadPersonFilter(candidate)) return false;
+    const title = String(candidate?.title || '').trim();
+    const snippet = String(candidate?.snippet || '').trim();
+    const url = String(candidate?.sourcePageUrl || candidate?.url || '').trim();
+    const imageUrl = String(candidate?.previewImageUrl || candidate?.sourceImageUrl || '').trim();
+    const source = String(candidate?.source || '').trim().toLowerCase();
+    const score = Number(scoreLikelyPersonReference({ title, snippet, url, imageUrl }) || 0);
+    if (source === 'google_images') return score >= 5;
     if (score < 7) return false;
     return (
       hasStrongSelfiePersonCue({ title, snippet, url, imageUrl }) ||
@@ -1794,8 +1822,12 @@ const collectDundasVisualReferences = async ({
     const imageUrl = String(candidate?.previewImageUrl || candidate?.sourceImageUrl || '').trim();
     const cacheKey = imageUrl.toLowerCase();
     const candidateHasStrongCue = candidateHasStrongSelfieCue(candidate);
-    const fallbackAccepted =
-      candidateHasStrongCue && Number(candidate?.personCueScore || 0) >= 10;
+    const source = String(candidate?.source || '').trim().toLowerCase();
+    const score = Number(candidate?.personCueScore || 0);
+    const fallbackAcceptedStrict = candidateHasStrongCue && score >= 10;
+    const fallbackAcceptedRelaxed = candidatePassesMinimumHumanFilter(candidate) && score >= 7;
+    const fallbackAcceptedGoogle = source === 'google_images' && candidatePassesBroadPersonFilter(candidate);
+    const fallbackAccepted = fallbackAcceptedStrict || fallbackAcceptedRelaxed || fallbackAcceptedGoogle;
     if (!cacheKey) return fallbackAccepted;
     if (imageValidationCache.has(cacheKey)) {
       return imageValidationCache.get(cacheKey);
@@ -1818,7 +1850,11 @@ const collectDundasVisualReferences = async ({
         validation?.faceVisible === true &&
         validation?.upperBodyOrHeadshot === true &&
         validation?.directEyeContact === true &&
-        (validation?.selfieFrontCamera === true || candidateHasStrongCue)
+        (
+          validation?.selfieFrontCamera === true ||
+          candidateHasStrongCue ||
+          (source === 'google_images' && score >= 6)
+        )
       )
       : validation?.accepted === false
         ? false

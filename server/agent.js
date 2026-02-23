@@ -64,6 +64,7 @@ const FIRST_FRAME_PATTERN = /\b(first[-\s]?frame|reference frame|reference image
 const SIMPLE_AFFIRMATIVE_PATTERN = /\b(yes|yep|yeah|sure|ok|okay|confirm|confirmed|proceed|go ahead|do it|use it|use this)\b/i;
 const SIMPLE_NEGATIVE_PATTERN = /\b(no|nope|nah|skip|without|do not use|don't use|dont use)\b/i;
 const BUSINESS_TEMPLATE_TRIGGER_PATTERN = /\b(insurance|mortgage|broker|coverage|financial services?|life insurance)\b/i;
+const DUNDAS_WORKFLOW_PATTERN = /\bdundas(?:\s+life|\.life)?\b/i;
 const SPEECH_REQUEST_PATTERN = /\b(voiceover|dialogue|talking|speaking|narration|narrator|spoken|say|says|line|script)\b/i;
 const SPEECH_NEGATIVE_PATTERN = /\b(no voiceover|no narration|without narration|no dialogue|no talking|no speaking|silent|mute|no voice)\b/i;
 const RESEARCH_REQUEST_PATTERN = /\b(research|grounded|sources?|fact[-\s]?check|verify|look\s*up|lookup|use website|use social|web search)\b/i;
@@ -1052,9 +1053,9 @@ const shouldUseBusinessIntroTemplate = ({
 };
 
 const MAX_CLARIFICATION_QUESTIONS_QUICK = 2;
-const MAX_CLARIFICATION_QUESTIONS_PRO = 4;
+const MAX_CLARIFICATION_QUESTIONS_PRO = 3;
 const MAX_CLARIFICATION_TURNS_QUICK = 1;
-const MAX_CLARIFICATION_TURNS_PRO = 3;
+const MAX_CLARIFICATION_TURNS_PRO = 2;
 const COMPETITOR_REQUEST_PATTERN = /\b(competitor|competitive|alternatives?|vs\.?|versus|benchmark|market leaders?)\b/i;
 const AD_LIBRARY_DOMAIN_HINTS = new Set([
     'facebook.com',
@@ -1556,8 +1557,86 @@ const buildReferenceCollection = ({
             domain: String(item?.domain || '').trim(),
             reason: buildCollectionReason(item),
             style_tags: inferCollectionStyleTags(sourceText),
+            previewImageUrl: String(item?.previewImageUrl || item?.image || '').trim(),
+            imageGcsUri: String(item?.imageGcsUri || '').trim(),
+            imageMimeType: String(item?.imageMimeType || '').trim(),
+            imageSource: String(item?.imageSource || '').trim(),
         };
     });
+};
+
+const normalizeWorkflowCollectionItems = (items = []) => {
+    if (!Array.isArray(items)) return [];
+    const normalized = [];
+    const seenKeys = new Set();
+    for (const raw of items) {
+        if (!raw || typeof raw !== 'object') continue;
+        const title = String(raw.title || '').trim();
+        const url = String(raw.url || '').trim();
+        const domain = String(raw.domain || '').trim();
+        const reason = String(raw.reason || '').trim();
+        const previewImageUrl = String(raw.previewImageUrl || raw.imageUrl || '').trim();
+        const imageGcsUri = String(raw.imageGcsUri || '').trim();
+        const imageMimeType = String(raw.imageMimeType || '').trim();
+        const imageSource = String(raw.imageSource || '').trim();
+        if (!title && !url) continue;
+        const key = `${url.toLowerCase()}|${title.toLowerCase()}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        normalized.push({
+            rank: normalized.length + 1,
+            title: title || 'Reference',
+            url,
+            domain,
+            reason: reason || 'Workflow-provided reference scaffold.',
+            style_tags: dedupeList(
+                Array.isArray(raw.style_tags) ? raw.style_tags.map((item) => String(item || '').trim()) : [],
+                4
+            ),
+            previewImageUrl,
+            imageGcsUri,
+            imageMimeType,
+            imageSource,
+        });
+        if (normalized.length >= MAX_COLLECTION_ITEMS) break;
+    }
+    return normalized;
+};
+
+const mergeCollectionItems = ({
+    workflowItems = [],
+    groundedItems = [],
+    maxItems = MAX_COLLECTION_ITEMS,
+}) => {
+    const normalizedWorkflow = normalizeWorkflowCollectionItems(workflowItems);
+    const normalizedGrounded = Array.isArray(groundedItems) ? groundedItems : [];
+    const merged = [];
+    const seenKeys = new Set();
+    for (const item of normalizedWorkflow.concat(normalizedGrounded)) {
+        const title = String(item?.title || '').trim();
+        const url = String(item?.url || '').trim();
+        const key = `${url.toLowerCase()}|${title.toLowerCase()}`;
+        if (!title && !url) continue;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        merged.push({
+            rank: merged.length + 1,
+            title: title || 'Reference',
+            url,
+            domain: String(item?.domain || '').trim(),
+            reason: String(item?.reason || '').trim() || 'Reference source used for creative grounding.',
+            style_tags: dedupeList(
+                Array.isArray(item?.style_tags) ? item.style_tags.map((tag) => String(tag || '').trim()) : [],
+                4
+            ),
+            previewImageUrl: String(item?.previewImageUrl || item?.imageUrl || '').trim(),
+            imageGcsUri: String(item?.imageGcsUri || '').trim(),
+            imageMimeType: String(item?.imageMimeType || '').trim(),
+            imageSource: String(item?.imageSource || '').trim(),
+        });
+        if (merged.length >= Math.max(1, Number(maxItems || MAX_COLLECTION_ITEMS))) break;
+    }
+    return merged;
 };
 
 const buildCollectionContext = (items = []) =>
@@ -1680,6 +1759,23 @@ export const generateVideoFlow = ai.defineFlow(
             competitorQuery: z.string().optional(),
             referenceImageUri: z.string().optional(),
             referenceImageMimeType: z.string().optional(),
+            workflowProfile: z.string().optional(),
+            workflowContext: z.string().optional(),
+            workflowCollectionItems: z.array(
+                z.object({
+                    rank: z.number().optional(),
+                    title: z.string().optional(),
+                    url: z.string().optional(),
+                    domain: z.string().optional(),
+                    reason: z.string().optional(),
+                    style_tags: z.array(z.string()).optional(),
+                    previewImageUrl: z.string().optional(),
+                    imageGcsUri: z.string().optional(),
+                    imageMimeType: z.string().optional(),
+                    imageSource: z.string().optional(),
+                })
+            ).optional(),
+            autoReferenceFrameConsent: z.boolean().optional(),
             model: z.string().optional(),
             ratio: z.string().optional(),
             durationSeconds: z.number().optional(),
@@ -1762,6 +1858,10 @@ export const generateVideoFlow = ai.defineFlow(
                         domain: z.string(),
                         reason: z.string(),
                         style_tags: z.array(z.string()).optional(),
+                        previewImageUrl: z.string().optional(),
+                        imageGcsUri: z.string().optional(),
+                        imageMimeType: z.string().optional(),
+                        imageSource: z.string().optional(),
                     })
                 ).optional(),
                 clarification_confidence: z.number().optional(),
@@ -1771,6 +1871,7 @@ export const generateVideoFlow = ai.defineFlow(
                 research_mode: z.string().optional(),
                 voice_style: z.string().optional(),
                 agent_mode: z.string().optional(),
+                workflow_profile: z.string().optional(),
             }).optional(),
         }),
     },
@@ -1789,6 +1890,10 @@ export const generateVideoFlow = ai.defineFlow(
             competitorQuery = '',
             referenceImageUri = '',
             referenceImageMimeType = '',
+            workflowProfile = '',
+            workflowContext = '',
+            workflowCollectionItems = [],
+            autoReferenceFrameConsent = false,
             model,
             ratio = '16:9',
             durationSeconds = 4,
@@ -1804,15 +1909,25 @@ export const generateVideoFlow = ai.defineFlow(
         const disableResearch = rawIntentHint === NO_RESEARCH_FAST_MODE;
         const resolvedAgentMode = normalizeAgentMode(agentMode);
         const isProAgent = resolvedAgentMode === 'pro';
-        const maxClarificationQuestions = isProAgent ? MAX_CLARIFICATION_QUESTIONS_PRO : MAX_CLARIFICATION_QUESTIONS_QUICK;
+        const workflowProfileNormalized = String(workflowProfile || '').trim().toLowerCase();
+        const isDundasWorkflow =
+            workflowProfileNormalized === 'dundas_life' ||
+            DUNDAS_WORKFLOW_PATTERN.test(`${prompt || ''}\n${userResponse || ''}\n${previousPlan || ''}\n${workflowContext || ''}`);
+        const workflowCollectionScaffold = normalizeWorkflowCollectionItems(workflowCollectionItems);
+        const maxClarificationQuestionsBase = isProAgent ? MAX_CLARIFICATION_QUESTIONS_PRO : MAX_CLARIFICATION_QUESTIONS_QUICK;
+        const maxClarificationQuestions = isDundasWorkflow
+            ? Math.min(2, maxClarificationQuestionsBase)
+            : maxClarificationQuestionsBase;
         const maxClarificationTurns = isProAgent ? MAX_CLARIFICATION_TURNS_PRO : MAX_CLARIFICATION_TURNS_QUICK;
         const explicitCompetitorSearchRequest = Boolean(competitorSearch) || Boolean(String(competitorQuery || '').trim());
         const forcedIntentHint =
             rawIntentHint && rawIntentHint !== 'auto' && rawIntentHint !== NO_RESEARCH_FAST_MODE
                 ? normalizeUseCase(rawIntentHint)
                 : '';
+        const workflowForcedUseCase = isDundasWorkflow ? 'financial_services' : '';
         // Keep voiceover quality consistent across runs.
         const selectedVoiceStyle = 'studio';
+        const workflowContextBlock = String(workflowContext || '').trim();
 
         // Helper function for Safe Generation with Fallback
         const safeGenerate = async ({ prompt, context = '', preferredModel = null }) => {
@@ -2040,6 +2155,7 @@ export const generateVideoFlow = ai.defineFlow(
                     typeof clarificationConfidence === 'number' ? Number(clarificationConfidence) : undefined,
                 research_mode: researchMode,
                 agent_mode: normalizeAgentMode(agentModeValue),
+                workflow_profile: isDundasWorkflow ? 'dundas_life' : 'standard',
             };
         };
 
@@ -2080,7 +2196,9 @@ Rules:
 Original prompt: "${prompt}"
 User response: "${userResponse || ''}"
 Current input: "${inputText}"
-Prior plan/context: "${previousPlan || ''}"`,
+Prior plan/context: "${previousPlan || ''}"
+Workflow context:
+${workflowContextBlock || 'None'}`,
                     preferredModel: 'intent',
                 });
                 const parsed = JSON.parse((routeResponse.text.match(/\{[\s\S]*\}/) || [null])[0] || '{}');
@@ -2111,7 +2229,9 @@ Prior plan/context: "${previousPlan || ''}"
 Conversation memory:
 ${memoryContext || 'None'}
 Skill guidance:
-${skillContext || 'None'}`,
+${skillContext || 'None'}
+Workflow context:
+${workflowContextBlock || 'None'}`,
                 preferredModel: 'analysis',
             });
             return String(response.text || '').trim();
@@ -2134,6 +2254,7 @@ ${skillContext || 'None'}`,
                     thinking_line: 'Answered directly with best assumptions.',
                     chips: answerChips,
                     agent_mode: resolvedAgentMode,
+                    workflow_profile: isDundasWorkflow ? 'dundas_life' : 'standard',
                 },
             };
         }
@@ -2153,6 +2274,8 @@ Prior Conversation Context:
 ${memoryContext || 'None'}
 Skill Guidance:
 ${skillContext || 'None'}
+Workflow context:
+${workflowContextBlock || 'None'}
 User mode hint:
 ${intentHint || 'auto'}
 
@@ -2180,7 +2303,7 @@ Rules:
                 parsedClassification = {};
             }
 
-            const useCase = forcedIntentHint || normalizeUseCase(parsedClassification.use_case);
+            const useCase = workflowForcedUseCase || forcedIntentHint || normalizeUseCase(parsedClassification.use_case);
             const profile = getUseCaseProfile(useCase);
             const intentFamily = String(parsedClassification.intent_family || profile.family || 'general').trim().toLowerCase();
             const missingFields = dedupeList(
@@ -2232,18 +2355,27 @@ Rules:
             const adLibraryQueryResolved = planningGrounding.adLibraryQueryResolved;
             const adLibrarySourceUrls = planningGrounding.adLibrarySourceUrls;
             const adCards = Array.isArray(planningGrounding.adCards) ? planningGrounding.adCards : [];
-            const collectionItems = buildReferenceCollection({
+            const groundedCollectionItems = buildReferenceCollection({
                 grounding: groundingSummary,
                 useCase,
                 prompt,
                 maxItems: MAX_COLLECTION_ITEMS,
             });
+            const collectionItems = isDundasWorkflow
+                ? workflowCollectionScaffold.slice(0, MAX_COLLECTION_ITEMS)
+                : mergeCollectionItems({
+                    workflowItems: workflowCollectionScaffold,
+                    groundedItems: groundedCollectionItems,
+                    maxItems: MAX_COLLECTION_ITEMS,
+                });
             const collectionContext = buildCollectionContext(collectionItems);
             const adCardContext = buildAdCardContext(adCards);
             const groundingContext = groundingSummary.contextBlock;
             const researchMode = disableResearch
                 ? 'fast_no_research'
-                : includeCompetitorScan
+                : isDundasWorkflow
+                    ? 'dundas_pro_workflow'
+                    : includeCompetitorScan
                     ? 'pro_competitor_grounded'
                     : researchModeBase;
 
@@ -2258,6 +2390,8 @@ Conversation memory:
 ${memoryContext || 'None'}
 Skill guidance:
 ${skillContext || 'None'}
+Workflow context:
+${workflowContextBlock || 'None'}
 User mode hint:
 ${intentHint || 'auto'}
 Grounded sources:
@@ -2290,6 +2424,8 @@ Memory context:
 ${memoryContext || 'None'}
 Skill guidance:
 ${skillContext || 'None'}
+Workflow context:
+${workflowContextBlock || 'None'}
 User mode hint:
 ${intentHint || 'auto'}
 Grounded sources:
@@ -2307,14 +2443,14 @@ Return strict JSON only:
   "plan": "2 concise sentences",
   "build_process": ["phase 1", "phase 2", "phase 3"],
   "question": "short lead-in line for questions",
-  "question_items": ["question 1", "question 2", "question 3", "question 4"],
+  "question_items": ["question 1", "question 2", "question 3"],
   "chips": ["short option A", "short option B", "Just generate"],
   "research_note": "short sentence if grounded sources used, otherwise empty",
   "missing_fields": ["field1","field2"]
 }
 
 Constraints:
-- ${isProAgent ? '2-4' : '1-2'} question_items.
+- ${isDundasWorkflow ? '1-2' : isProAgent ? '1-3' : '1-2'} question_items.
 - If pro mode, include 3-4 concise build_process phases.
 - Keep question_items concrete and under 14 words.
 - Align questions to required fields and current missing fields.
@@ -2332,13 +2468,20 @@ Constraints:
             const thinkingLine = String(parsedPlan.thinking_line || `Preparing ${profile.label} direction.`).slice(0, 120);
             const concisePlan = String(parsedPlan.plan || '').trim() || `I will shape this as a ${profile.label} concept with clear output goals.`;
             let conciseQuestion = String(parsedPlan.question || '').trim() || 'Please confirm these details so I can generate accurately:';
-            const buildProcessFallback = [
-                'Phase 1: Clarify goals, audience, and success criteria.',
-                'Phase 2: Curate references and competitor signals.',
-                'Phase 3: Build creative direction, shot plan, and prompt stack.',
-                'Phase 4: Generate, review outputs, and iterate final polish.',
-            ];
-            const buildProcess = isProAgent
+            const buildProcessFallback = isDundasWorkflow
+                ? [
+                    'Phase 1: Search Reddit, Google, and Pinterest for realistic POV references.',
+                    'Phase 2: Generate a Nano Banana first-frame match in a natural setting.',
+                    'Phase 3: Build Dundas script, shot plan, and final Veo prompt.',
+                    'Phase 4: Render, review, and polish final output.',
+                ]
+                : [
+                    'Phase 1: Clarify goals, audience, and success criteria.',
+                    'Phase 2: Curate references and competitor signals.',
+                    'Phase 3: Build creative direction, shot plan, and prompt stack.',
+                    'Phase 4: Generate, review outputs, and iterate final polish.',
+                ];
+            const buildProcess = (isProAgent || isDundasWorkflow)
                 ? dedupeList(
                     (Array.isArray(parsedPlan.build_process) ? parsedPlan.build_process : []).concat(buildProcessFallback),
                     5
@@ -2380,6 +2523,29 @@ Constraints:
                     .concat('Just generate'),
                 isProAgent ? 4 : 3
             );
+            if (isDundasWorkflow) {
+                conciseQuestion = 'Quick confirm and I will render Dundas creative:';
+                questionItems = selectNonRepeatedQuestions({
+                    candidates: dedupeList(
+                        questionItems.concat([
+                            'Who is the exact viewer persona for this Dundas story?',
+                            'Any mandatory compliance line or CTA to include?',
+                        ]),
+                        8
+                    ),
+                    recentQuestionKeys,
+                    max: Math.min(2, maxClarificationQuestions),
+                });
+                if (questionItems.length === 0) {
+                    questionItems = ['Who is the exact viewer persona for this Dundas story?'];
+                }
+                chips = dedupeList(
+                    rawChips
+                        .map((c) => compactChipText(c))
+                        .concat(['Use Dundas defaults', 'Search competitors', 'Just generate']),
+                    3
+                );
+            }
             const researchNote = buildResearchNote({
                 grounding: groundingSummary,
                 fastMode: disableResearch,
@@ -2392,7 +2558,7 @@ Constraints:
                 adCardCount: adCards.length,
             });
 
-            if (isGenericVideoRequest(prompt)) {
+            if (isGenericVideoRequest(prompt) && !isDundasWorkflow) {
                 conciseQuestion = 'Share one or two details, or I can generate now:';
                 const genericQuestionCandidates = dedupeList(
                     [
@@ -2424,7 +2590,7 @@ Constraints:
 
             const composedPlanText = [
                 `**Plan**: ${concisePlan}`,
-                isProAgent ? `**Build Process**:\n${buildProcess.map((item) => `- ${item}`).join('\n')}` : '',
+                (isProAgent || isDundasWorkflow) ? `**Build Process**:\n${buildProcess.map((item) => `- ${item}`).join('\n')}` : '',
                 collectionItems.length > 0
                     ? `**Collection**:\n${collectionItems.map((item) => `- ${item.title} (${item.domain || 'source'})`).join('\n')}`
                     : '',
@@ -2480,6 +2646,8 @@ User reply: "${userResponse || ''}"
 Prior plan/context: "${previousPlan || ''}"
 Skill guidance:
 ${skillContext || 'None'}
+Workflow context:
+${workflowContextBlock || 'None'}
 
 Return strict JSON only:
 {
@@ -2499,7 +2667,7 @@ Return strict JSON only:
         } catch {
             executionRoute = {};
         }
-        const executionUseCase = forcedIntentHint || normalizeUseCase(executionRoute.use_case);
+        const executionUseCase = workflowForcedUseCase || forcedIntentHint || normalizeUseCase(executionRoute.use_case);
         const executionProfile = getUseCaseProfile(executionUseCase);
         const executionIntentFamily = String(executionRoute.intent_family || executionProfile.family || 'general')
             .trim()
@@ -2556,18 +2724,27 @@ Return strict JSON only:
         const executionAdLibraryQueryResolved = executionGroundingResult.adLibraryQueryResolved;
         const executionAdLibrarySourceUrls = executionGroundingResult.adLibrarySourceUrls;
         const executionAdCards = Array.isArray(executionGroundingResult.adCards) ? executionGroundingResult.adCards : [];
-        const executionCollectionItems = buildReferenceCollection({
+        const executionGroundedCollectionItems = buildReferenceCollection({
             grounding: executionGroundingSummary,
             useCase: executionUseCase,
             prompt: `${prompt || ''}\n${userResponse || ''}`.trim(),
             maxItems: MAX_COLLECTION_ITEMS,
         });
+        const executionCollectionItems = isDundasWorkflow
+            ? workflowCollectionScaffold.slice(0, MAX_COLLECTION_ITEMS)
+            : mergeCollectionItems({
+                workflowItems: workflowCollectionScaffold,
+                groundedItems: executionGroundedCollectionItems,
+                maxItems: MAX_COLLECTION_ITEMS,
+            });
         const executionCollectionContext = buildCollectionContext(executionCollectionItems);
         const executionAdCardContext = buildAdCardContext(executionAdCards);
         const executionGroundingContext = executionGroundingSummary.contextBlock;
         const executionResearchMode = disableResearch
             ? 'fast_no_research'
-            : executionIncludeCompetitorScan
+            : isDundasWorkflow
+                ? 'dundas_pro_workflow'
+                : executionIncludeCompetitorScan
                 ? 'pro_competitor_grounded'
                 : researchModeBase;
         const executionResearchNote = buildResearchNote({
@@ -2583,12 +2760,14 @@ Return strict JSON only:
         const firstFramePreference = detectFirstFramePreference(userResponse || '');
         const shouldUseReferenceImage = Boolean(referenceImageUri) && firstFramePreference !== 'skip';
         const nanoFirstFrameContext = `${previousPlan || ''}\n${memoryContext || ''}\n${userResponse || ''}`;
+        const hasWorkflowReferenceConsent = Boolean(autoReferenceFrameConsent) && isDundasWorkflow;
         const requiresReferenceConfirmation =
             Boolean(referenceImageUri) &&
+            !hasWorkflowReferenceConsent &&
             (isGenericVideoRequest(prompt) ||
                 NANO_BANANA_PATTERN.test(nanoFirstFrameContext) ||
                 FIRST_FRAME_PATTERN.test(nanoFirstFrameContext));
-        const hasReferenceConsent = hasExplicitReferenceFrameConsent({
+        const hasReferenceConsent = hasWorkflowReferenceConsent || hasExplicitReferenceFrameConsent({
             userResponse,
             previousPlan,
             memoryContext,
@@ -2642,6 +2821,8 @@ Use case: ${executionProfile.label}
 Use case lens: ${executionProfile.planningLens}
 Required fields: ${executionProfile.requiredFields.join(', ')}
 Current missing fields: ${executionMissingFields.join(', ') || 'none'}
+Workflow context:
+${workflowContextBlock || 'None'}
 
 Return strict JSON only:
 {
@@ -2657,7 +2838,7 @@ Return strict JSON only:
 Rules:
 - If user reply is mostly another question, set need_clarification=true.
 - If required fields are missing, set need_clarification=true.
-- ${isProAgent ? 'Allow up to three clarification rounds before proceeding.' : 'Prefer one final clarification at most, then proceed with best assumptions.'}
+- ${isProAgent ? 'Allow up to two clarification rounds before proceeding.' : 'Prefer one final clarification at most, then proceed with best assumptions.'}
 - Keep question_items concrete and short.
 `,
             preferredModel: 'analysis',
@@ -2773,6 +2954,7 @@ Original request: "${prompt}"
 User refinement: "${userResponse || 'None'}"
 Prior context: "${previousPlan || ''}"
 Skill guidance: "${skillContext || 'None'}"
+Workflow context: "${workflowContextBlock || 'None'}"
 Grounded sources:
 ${executionGroundingContext || 'None'}
 Collection shortlist:
@@ -2831,6 +3013,7 @@ REQUEST INPUTS:
 - User refinement: "${userResponse || 'None'}"
 - Prior plan/context: "${previousPlan || 'None'}"
 - Skill guidance: "${skillContext || 'None'}"
+- Workflow context: "${workflowContextBlock || 'None'}"
 - Grounded sources:
 ${executionGroundingContext || 'None'}
 - Collection shortlist:
@@ -2904,6 +3087,7 @@ REQUEST INPUTS:
 - User refinement: "${userResponse || 'None'}"
 - Prior plan/context: "${previousPlan || 'None'}"
 - Skill guidance: "${skillContext || 'None'}"
+- Workflow context: "${workflowContextBlock || 'None'}"
 - Grounded sources:
 ${executionGroundingContext || 'None'}
 - Collection shortlist:
@@ -2958,6 +3142,10 @@ OUTPUT (strict JSON only, no markdown):
       Required Focus Fields: ${executionProfile.requiredFields.join(', ')}
       Skill Guidance:
       ${skillContext || 'None'}
+      Workflow Profile:
+      ${isDundasWorkflow ? 'dundas_life' : 'standard'}
+      Workflow Context:
+      ${workflowContextBlock || 'None'}
       Grounded Sources:
       ${executionGroundingContext || 'None'}
       Collection Shortlist:
@@ -2970,6 +3158,10 @@ OUTPUT (strict JSON only, no markdown):
       ${shouldUseReferenceImage ? 'A first-frame reference image will be provided separately by the API.' : 'None.'}
       Audio Realism Guidance:
       ${speechStyleGuidance}
+      Workflow-specific constraints:
+      ${isDundasWorkflow
+            ? '- Use a believable human subject in a natural everyday setting. Keep POV and realism over glossy ad aesthetics.'
+            : '- No additional workflow constraints.'}
       
       Write a highly detailed, production-ready refined prompt for Veo 3.1.
       The refined prompt must follow the user refinement exactly and merge it with the original request.
@@ -3148,7 +3340,7 @@ Rewrite requirements:
         // Use defaults if hardcoded env vars are passed in input or available in process.env
         const finalProjectId = projectId || process.env.GCP_PROJECT_ID;
         const finalLocation = location || process.env.GCP_LOCATION || 'us-central1';
-        const finalModelId = veoModelId || process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-generate-001';
+        const finalModelId = veoModelId || process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-generate-preview';
 
         if (!finalProjectId) {
             throw new Error('Project ID is required.');

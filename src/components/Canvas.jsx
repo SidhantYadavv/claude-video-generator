@@ -79,7 +79,24 @@ const formatCardDate = (value = '') => {
     return date.toLocaleDateString();
 };
 
-const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = false, onRateVideo, onVideoAction, onCreateVariant, onRegenerateShot }) => {
+const toCompactText = (value = '', maxChars = 180) => {
+    const normalized = String(value || '').replace(/\s+/g, ' ').trim();
+    if (!normalized) return '';
+    if (normalized.length <= maxChars) return normalized;
+    return `${normalized.slice(0, Math.max(0, maxChars - 1)).trimEnd()}...`;
+};
+
+const Canvas = ({
+    messages = [],
+    onQuickReply,
+    isGenerating,
+    isHistoryLoading = false,
+    onRateVideo,
+    onVideoAction,
+    onCreateVariant,
+    onRegenerateShot,
+    onSelectCollectionImage,
+}) => {
     const scrollRef = useRef(null);
     const hasInitialScrollRef = useRef(false);
 
@@ -179,16 +196,45 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                 .map((item) => [item.url, item])
                         );
                         const groundedUsed = Boolean(grounding?.used);
-                        const qualityScore = Number.isFinite(Number(grounding?.qualityScore))
-                            ? Math.max(0, Math.min(100, Math.round(Number(grounding.qualityScore))))
-                            : null;
-                        const confidenceScore = Number.isFinite(Number(grounding?.confidence))
-                            ? Math.max(0, Math.min(1, Number(grounding.confidence)))
-                            : null;
                         const uniqueDomains = Number.isFinite(Number(grounding?.uniqueDomains))
                             ? Math.max(0, Number(grounding.uniqueDomains))
                             : 0;
                         const minimumDomainsMet = Boolean(grounding?.minimumDomainsMet);
+                        const compactPlan = toCompactText(parsed.plan, 190);
+                        const compactBuildProcessItems = buildProcessItems
+                            .slice(0, 2)
+                            .map((item) => toCompactText(item, 96))
+                            .filter(Boolean);
+                        const prioritizedCollectionItems = [...collectionItems].sort((a, b) => {
+                            const aHasPreview = Boolean(String(a?.previewImageUrl || a?.imageUrl || a?.previewUrl || '').trim());
+                            const bHasPreview = Boolean(String(b?.previewImageUrl || b?.imageUrl || b?.previewUrl || '').trim());
+                            if (aHasPreview === bHasPreview) return 0;
+                            return aHasPreview ? -1 : 1;
+                        });
+                        const compactCollectionItems = prioritizedCollectionItems.slice(0, 3);
+                        const compactQuestionLead = toCompactText(parsed.questionLead, 150);
+                        const compactQuestionItems = parsed.questionItems
+                            .slice(0, 2)
+                            .map((item) => toCompactText(item, 96))
+                            .filter(Boolean);
+                        const researchText = String(parsed.research || '').trim();
+                        const compactResearch = toCompactText(parsed.research, 150);
+                        const researchHasMore = Boolean(
+                            researchText &&
+                            compactResearch &&
+                            researchText.length > compactResearch.length
+                        );
+                        const hasGroundingDetails =
+                            Boolean(grounding?.used) ||
+                            groundingSources.length > 0 ||
+                            competitorSources.length > 0 ||
+                            adLibrarySources.length > 0 ||
+                            adCards.length > 0 ||
+                            blockedSources.length > 0;
+                        const hiddenBuildProcessCount = Math.max(0, buildProcessItems.length - compactBuildProcessItems.length);
+                        const hiddenQuestionCount = Math.max(0, parsed.questionItems.length - compactQuestionItems.length);
+                        const hiddenCollectionCount = Math.max(0, collectionItems.length - compactCollectionItems.length);
+                        const isDundasWorkflow = String(msg?.workflowProfile || '').trim().toLowerCase() === 'dundas_life';
                         return (
                             <div key={msg.id} className="group animate-in fade-in slide-in-from-bottom-8 duration-700 ease-out flex w-full justify-start">
                                 <div className="max-w-3xl bg-gray-900/80 border border-gray-700/50 backdrop-blur-md rounded-2xl p-6 shadow-xl">
@@ -207,7 +253,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                 {msg.thinkingLine}
                                             </div>
                                         )}
-                                        {(msg.useCase || msg.intentFamily) && (
+                                        {(msg.useCase || msg.intentFamily || isDundasWorkflow) && (
                                             <div className="flex flex-wrap items-center gap-2">
                                                 {msg.useCase && (
                                                     <span className="rounded-full border border-cyan-300/30 bg-cyan-500/10 px-2.5 py-1 text-[10px] uppercase tracking-wide text-cyan-100">
@@ -217,6 +263,11 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                 {msg.intentFamily && (
                                                     <span className="rounded-full border border-indigo-300/30 bg-indigo-500/10 px-2.5 py-1 text-[10px] uppercase tracking-wide text-indigo-100">
                                                         {String(msg.intentFamily)}
+                                                    </span>
+                                                )}
+                                                {isDundasWorkflow && (
+                                                    <span className="rounded-full border border-amber-300/35 bg-amber-500/10 px-2.5 py-1 text-[10px] uppercase tracking-wide text-amber-100">
+                                                        Dundas Life Workflow
                                                     </span>
                                                 )}
                                                 <span
@@ -229,48 +280,41 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                 >
                                                     Grounded: {groundedUsed ? 'Yes' : 'No'}
                                                 </span>
-                                                {qualityScore != null && (
-                                                    <span className="rounded-full border border-cyan-300/30 bg-cyan-500/10 px-2.5 py-1 text-[10px] uppercase tracking-wide text-cyan-100">
-                                                        Quality: {qualityScore}
-                                                    </span>
-                                                )}
-                                                {confidenceScore != null && (
-                                                    <span className="rounded-full border border-violet-300/30 bg-violet-500/10 px-2.5 py-1 text-[10px] uppercase tracking-wide text-violet-100">
-                                                        Confidence: {Math.round(confidenceScore * 100)}%
-                                                    </span>
-                                                )}
                                             </div>
                                         )}
                                         <div className="rounded-xl border border-emerald-400/20 bg-emerald-950/25 p-4">
                                             <p className="text-[11px] uppercase tracking-wider text-emerald-300/90 font-semibold mb-1.5">Plan</p>
                                             <p className="text-gray-100 text-base leading-7 font-medium">
-                                                {parsed.plan}
+                                                {compactPlan}
                                             </p>
                                         </div>
-                                        {buildProcessItems.length > 0 && (
+                                        {compactBuildProcessItems.length > 0 && (
                                             <div className="rounded-xl border border-amber-400/20 bg-amber-950/20 p-4">
                                                 <p className="text-[11px] uppercase tracking-wider text-amber-200/90 font-semibold mb-2">Build Process</p>
                                                 <ol className="list-decimal pl-5 space-y-1.5">
-                                                    {buildProcessItems.map((item, idx) => (
+                                                    {compactBuildProcessItems.map((item, idx) => (
                                                         <li key={`${msg.id}-bp-${idx}`} className="text-amber-100 text-sm leading-6">
                                                             {item}
                                                         </li>
                                                     ))}
                                                 </ol>
+                                                {hiddenBuildProcessCount > 0 && (
+                                                    <p className="mt-2 text-[11px] text-amber-200/80">+{hiddenBuildProcessCount} more step(s)</p>
+                                                )}
                                             </div>
                                         )}
-                                        {collectionItems.length > 0 && (
+                                        {compactCollectionItems.length > 0 && (
                                             <div className="rounded-xl border border-fuchsia-400/20 bg-fuchsia-950/20 p-4">
                                                 <p className="text-[11px] uppercase tracking-wider text-fuchsia-200/90 font-semibold mb-2">Collection</p>
                                                 <div className="space-y-2">
-                                                    {collectionItems.map((item, idx) => (
+                                                    {compactCollectionItems.map((item, idx) => (
                                                         <div key={`${msg.id}-collection-${idx}`} className="rounded-lg border border-fuchsia-300/20 bg-black/20 p-2.5">
                                                             <p className="text-fuchsia-100 text-sm font-medium">
-                                                                {item?.title || `Reference ${idx + 1}`}
+                                                                {toCompactText(item?.title || `Reference ${idx + 1}`, 90)}
                                                             </p>
                                                             {(item?.domain || item?.reason) && (
                                                                 <p className="text-fuchsia-100/80 text-xs mt-1">
-                                                                    {[item?.domain, item?.reason].filter(Boolean).join(' - ')}
+                                                                    {toCompactText([item?.domain, item?.reason].filter(Boolean).join(' - '), 120)}
                                                                 </p>
                                                             )}
                                                             {Array.isArray(item?.style_tags) && item.style_tags.length > 0 && (
@@ -282,47 +326,125 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                                     ))}
                                                                 </div>
                                                             )}
-                                                            {item?.url && (
-                                                                <a
-                                                                    href={item.url}
-                                                                    target="_blank"
-                                                                    rel="noreferrer"
-                                                                    className="mt-1 inline-block text-xs text-fuchsia-200 underline decoration-fuchsia-400/60 hover:text-fuchsia-100 break-all"
-                                                                >
-                                                                    {item.url}
-                                                                </a>
-                                                            )}
+                                                            {(() => {
+                                                                const previewImageUrl = String(
+                                                                    item?.previewImageUrl ||
+                                                                    item?.imageUrl ||
+                                                                    item?.previewUrl ||
+                                                                    ''
+                                                                ).trim();
+                                                                const canSelectImage =
+                                                                    typeof onSelectCollectionImage === 'function' &&
+                                                                    Boolean(String(item?.imageGcsUri || '').trim() || previewImageUrl);
+                                                                const canGenerateSimilar = canSelectImage;
+                                                                return (
+                                                                    <>
+                                                                        {previewImageUrl && (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => canSelectImage && onSelectCollectionImage({ item, message: msg })}
+                                                                                className={`mt-2 block w-full overflow-hidden rounded-md border border-fuchsia-300/20 ${
+                                                                                    canSelectImage ? 'hover:border-fuchsia-300/45 transition-colors' : ''
+                                                                                }`}
+                                                                                title={canSelectImage ? 'Use this image as first frame' : 'Preview image'}
+                                                                            >
+                                                                                <img
+                                                                                    src={previewImageUrl}
+                                                                                    alt={item?.title || `Reference ${idx + 1}`}
+                                                                                    className="h-32 w-full bg-black/30 object-cover"
+                                                                                />
+                                                                            </button>
+                                                                        )}
+                                                                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                                                                            {canSelectImage && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => onSelectCollectionImage({ item, message: msg })}
+                                                                                    className="rounded-full border border-emerald-300/40 bg-emerald-900/25 px-2.5 py-1 text-[11px] text-emerald-100 hover:bg-emerald-800/35"
+                                                                                >
+                                                                                    Use as first frame
+                                                                                </button>
+                                                                            )}
+                                                                            {canGenerateSimilar && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => onSelectCollectionImage({ item, message: msg, action: 'generate_similar' })}
+                                                                                    className="rounded-full border border-cyan-300/40 bg-cyan-900/25 px-2.5 py-1 text-[11px] text-cyan-100 hover:bg-cyan-800/35"
+                                                                                >
+                                                                                    Generate similar (Nano Banana)
+                                                                                </button>
+                                                                            )}
+                                                                            {item?.url && (
+                                                                                <a
+                                                                                    href={item.url}
+                                                                                    target="_blank"
+                                                                                    rel="noreferrer"
+                                                                                    className="inline-block text-xs text-fuchsia-200 underline decoration-fuchsia-400/60 hover:text-fuchsia-100 break-all"
+                                                                                >
+                                                                                    Source
+                                                                                </a>
+                                                                            )}
+                                                                        </div>
+                                                                    </>
+                                                                );
+                                                            })()}
                                                         </div>
                                                     ))}
                                                 </div>
+                                                {hiddenCollectionCount > 0 && (
+                                                    <p className="mt-2 text-[11px] text-fuchsia-200/80">+{hiddenCollectionCount} more reference(s)</p>
+                                                )}
                                             </div>
                                         )}
-                                        {(parsed.questionLead || parsed.questionItems.length > 0) && (
+                                        {(compactQuestionLead || compactQuestionItems.length > 0) && (
                                             <div className="rounded-xl border border-sky-400/20 bg-sky-950/25 p-4">
                                                 <p className="text-[11px] uppercase tracking-wider text-sky-300/90 font-semibold mb-2">Questions</p>
-                                                {parsed.questionLead && (
+                                                {compactQuestionLead && (
                                                     <p className="text-sky-100 text-sm leading-6 mb-2">
-                                                        {parsed.questionLead}
+                                                        {compactQuestionLead}
                                                     </p>
                                                 )}
                                                 <ul className="list-disc pl-5 space-y-1.5">
-                                                    {parsed.questionItems.map((item, idx) => (
+                                                    {compactQuestionItems.map((item, idx) => (
                                                         <li key={`${msg.id}-q-${idx}`} className="text-gray-100 text-sm leading-6">
                                                             {item}
                                                         </li>
                                                     ))}
                                                 </ul>
+                                                {hiddenQuestionCount > 0 && (
+                                                    <p className="mt-2 text-[11px] text-sky-200/80">+{hiddenQuestionCount} more question(s)</p>
+                                                )}
                                             </div>
                                         )}
-                                        {parsed.research && (
+                                        {compactResearch && (
                                             <div className="rounded-xl border border-violet-400/20 bg-violet-950/25 p-4">
-                                                <p className="text-[11px] uppercase tracking-wider text-violet-300/90 font-semibold mb-1.5">Research</p>
-                                                <p className="text-violet-100 text-sm leading-6">{parsed.research}</p>
+                                                <div className="mb-1.5 flex items-center justify-between gap-2">
+                                                    <p className="text-[11px] uppercase tracking-wider text-violet-300/90 font-semibold">Research</p>
+                                                    {researchHasMore && (
+                                                        <span className="rounded-full border border-violet-300/35 bg-violet-500/10 px-2 py-0.5 text-[10px] text-violet-100">
+                                                            Expand below
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <p className="text-violet-100 text-sm leading-6">{compactResearch}</p>
+                                                {researchHasMore && (
+                                                    <details className="mt-2 rounded-md border border-violet-300/25 bg-black/20 p-2">
+                                                        <summary className="cursor-pointer list-none text-[11px] font-medium text-violet-200">
+                                                            Show full research ▼
+                                                        </summary>
+                                                        <p className="mt-2 text-violet-100 text-sm leading-6">
+                                                            {researchText}
+                                                        </p>
+                                                    </details>
+                                                )}
                                             </div>
                                         )}
-                                        {(grounding?.used || groundingSources.length > 0 || competitorSources.length > 0 || adLibrarySources.length > 0 || adCards.length > 0 || blockedSources.length > 0) && (
-                                            <div className="rounded-xl border border-cyan-400/20 bg-cyan-950/20 p-4">
-                                                <p className="text-[11px] uppercase tracking-wider text-cyan-300/90 font-semibold mb-2">Grounded Sources</p>
+                                        {hasGroundingDetails && (
+                                            <details className="rounded-xl border border-cyan-400/20 bg-cyan-950/20 p-4">
+                                                <summary className="cursor-pointer list-none text-[11px] uppercase tracking-wider text-cyan-300/90 font-semibold">
+                                                    Grounding Details (Optional)
+                                                </summary>
+                                                <div className="mt-2">
                                                 {grounding?.query && (
                                                     <p className="text-cyan-100/90 text-xs mb-2">
                                                         Query: {grounding.query}
@@ -342,16 +464,6 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                     <span className={`rounded-full border px-2 py-0.5 text-[10px] ${minimumDomainsMet ? 'border-emerald-300/35 bg-emerald-500/10 text-emerald-100' : 'border-amber-300/35 bg-amber-500/10 text-amber-100'}`}>
                                                         trusted domains: {uniqueDomains}
                                                     </span>
-                                                    {qualityScore != null && (
-                                                        <span className="rounded-full border border-cyan-300/35 bg-cyan-500/10 px-2 py-0.5 text-[10px] text-cyan-100">
-                                                            quality: {qualityScore}
-                                                        </span>
-                                                    )}
-                                                    {confidenceScore != null && (
-                                                        <span className="rounded-full border border-violet-300/35 bg-violet-500/10 px-2 py-0.5 text-[10px] text-violet-100">
-                                                            confidence: {Math.round(confidenceScore * 100)}%
-                                                        </span>
-                                                    )}
                                                 </div>
                                                 <ul className="list-disc pl-5 space-y-1.5">
                                                     {primarySources.map((source, sourceIndex) => (
@@ -359,13 +471,8 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                             <span className="mr-2 inline-block rounded border border-cyan-300/30 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] text-cyan-100">
                                                                 {(() => {
                                                                     const detail = sourceDetailMap.get(source);
-                                                                    if (!detail) return 'score n/a';
-                                                                    const score = Number.isFinite(Number(detail.quality_score))
-                                                                        ? Math.round(Number(detail.quality_score) * 100)
-                                                                        : null;
-                                                                    return score == null
-                                                                        ? `${detail.trust || 'unknown'}`
-                                                                        : `${detail.trust || 'unknown'} ${score}`;
+                                                                    if (!detail) return 'unknown';
+                                                                    return `${detail.trust || 'unknown'}`;
                                                                 })()}
                                                             </span>
                                                             <a
@@ -489,7 +596,8 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                                         </ul>
                                                     </div>
                                                 )}
-                                            </div>
+                                                </div>
+                                            </details>
                                         )}
                                         {Array.isArray(msg.missingFields) && msg.missingFields.length > 0 && (
                                             <div className="rounded-xl border border-amber-300/20 bg-amber-950/20 p-4">
@@ -523,7 +631,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                         </div>
                                     )}
                                     <p className="text-cyan-100 text-sm leading-6 whitespace-pre-wrap">
-                                        {msg.text}
+                                        {toCompactText(msg.text, 280)}
                                     </p>
                                 </div>
                             </div>
@@ -532,6 +640,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
 
                     if (msg.type === 'refined_prompt') {
                         const promptBlocks = parsePromptBlocks(msg.text || '');
+                        const promptPreview = toCompactText(msg.text || '', 320);
                         return (
                             <div key={msg.id} className="group animate-in fade-in slide-in-from-bottom-8 duration-700 ease-out flex w-full justify-start">
                                 <div className="max-w-3xl bg-indigo-950/40 border border-indigo-500/30 backdrop-blur-md rounded-2xl p-5 shadow-xl">
@@ -539,20 +648,28 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                         <span className="text-[11px] uppercase tracking-wider text-indigo-200 font-semibold">Refined Prompt (Exact)</span>
                                         <span className="text-[10px] text-gray-500">{msg.timestamp}</span>
                                     </div>
-                                    <div className="space-y-4">
-                                        {promptBlocks.map((block, idx) => (
-                                            <div key={`${msg.id}-block-${idx}`} className="border-l border-indigo-400/35 pl-3">
-                                                {block.heading && (
-                                                    <p className="text-indigo-200 text-xs uppercase tracking-wider font-semibold mb-1">
-                                                        {block.heading}
-                                                    </p>
-                                                )}
-                                                <p className="text-indigo-100 text-sm leading-6 whitespace-pre-wrap">
-                                                    {block.body}
-                                                </p>
+                                    <p className="text-indigo-100 text-sm leading-6">{promptPreview}</p>
+                                    {promptBlocks.length > 1 && (
+                                        <details className="mt-3">
+                                            <summary className="cursor-pointer text-[11px] uppercase tracking-wide text-indigo-200/90">
+                                                Show full prompt
+                                            </summary>
+                                            <div className="mt-3 space-y-3">
+                                                {promptBlocks.map((block, idx) => (
+                                                    <div key={`${msg.id}-block-${idx}`} className="border-l border-indigo-400/35 pl-3">
+                                                        {block.heading && (
+                                                            <p className="text-indigo-200 text-xs uppercase tracking-wider font-semibold mb-1">
+                                                                {block.heading}
+                                                            </p>
+                                                        )}
+                                                        <p className="text-indigo-100 text-sm leading-6 whitespace-pre-wrap">
+                                                            {block.body}
+                                                        </p>
+                                                    </div>
+                                                ))}
                                             </div>
-                                        ))}
-                                    </div>
+                                        </details>
+                                    )}
                                 </div>
                             </div>
                         );
@@ -568,7 +685,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                         <span className="font-bold text-indigo-200 text-sm">You</span>
                                     </div>
                                     <p className="text-white text-base font-medium text-right leading-relaxed">
-                                        {msg.prompt}
+                                        {toCompactText(msg.prompt, 180)}
                                     </p>
                                 </div>
                             </div>
@@ -590,6 +707,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                     );
                     const headerPrompt = msg.prompt === 'Generating final video...' ? 'Final video generation' : msg.prompt;
                     const generationTimeline = Array.isArray(msg.generationTimeline) ? msg.generationTimeline : [];
+                    const compactGenerationTimeline = generationTimeline.slice(-3);
                     const variantPeers = msg.variantGroupKey
                         ? messages.filter((candidate) =>
                             candidate.type === 'video' &&
@@ -624,7 +742,7 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                             {msg.isPinned && <span className="text-[10px] text-yellow-300">Pinned</span>}
                                         </div>
                                         <p className="text-white text-lg font-medium leading-relaxed">
-                                            {msg.displayName || headerPrompt}
+                                            {toCompactText(msg.displayName || headerPrompt, 120)}
                                         </p>
                                     </div>
                                 </div>
@@ -633,15 +751,20 @@ const Canvas = ({ messages = [], onQuickReply, isGenerating, isHistoryLoading = 
                                     <div className="mt-2 w-full rounded-xl border border-white/10 bg-black/20 px-4 py-3">
                                         <p className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold mb-2">Generation Timeline</p>
                                         <div className="space-y-1.5">
-                                            {generationTimeline.map((step) => (
+                                            {compactGenerationTimeline.map((step) => (
                                                 <div key={step.id} className="flex items-center justify-between gap-4 text-xs">
                                                     <span className={`${step.state === 'error' ? 'text-red-300' : step.state === 'success' ? 'text-emerald-300' : 'text-gray-200'}`}>
-                                                        {step.label}
+                                                        {toCompactText(step.label, 72)}
                                                     </span>
                                                     <span className="text-gray-500">{step.timestamp}</span>
                                                 </div>
                                             ))}
                                         </div>
+                                        {generationTimeline.length > compactGenerationTimeline.length && (
+                                            <p className="mt-2 text-[11px] text-gray-400">
+                                                +{generationTimeline.length - compactGenerationTimeline.length} earlier update(s)
+                                            </p>
+                                        )}
                                     </div>
                                 )}
 

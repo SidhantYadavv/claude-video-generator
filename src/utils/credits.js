@@ -9,8 +9,10 @@ export const estimateGenerationCredits = ({
   const resolutionValue = String(resolution || '1080p').trim().toLowerCase();
   const ratioValue = String(ratio || '16:9').trim();
 
-  const modelMultiplier = modelValue === 'veo-3.1-generate-001' ? 1.65 : 1;
-  const resolutionMultiplier = resolutionValue === '1080p' ? 1.4 : 1;
+  const modelMultiplier =
+    modelValue === 'veo-3.1-generate-001' || modelValue === 'veo-3.1-generate-preview' ? 1.65 : 1;
+  const resolutionMultiplier =
+    resolutionValue === '4k' ? 3.6 : resolutionValue === '1080p' ? 1.4 : 1;
   const ratioMultiplier = ratioValue === '9:16' ? 1.05 : 1;
   const basePerSecond = 10;
 

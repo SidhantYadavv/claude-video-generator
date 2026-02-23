@@ -195,6 +195,45 @@ const stripeConfigError = !stripeSecretKey
     ? ''
     : 'Invalid STRIPE_SECRET_KEY format. Expected sk_test_... or sk_live_...';
 const PRO_AGENT_BLOCKED_EMAIL_DOMAINS = new Set(['gmail.com', 'hotmail.com', 'apple.com']);
+const DUNDAS_EMAIL_DOMAIN = 'dundas.life';
+const DUNDAS_TEXT_PATTERN = /\bdundas(?:\s+life|\.life)?\b/i;
+const DUNDAS_REFERENCE_SOURCE_QUERIES = [
+  { source: 'pinterest', queryPrefix: 'site:pinterest.com/pin OR site:pin.it OR site:i.pinimg.com' },
+  { source: 'reddit', queryPrefix: 'site:reddit.com' },
+];
+const DUNDAS_REFERENCE_REQUIRED_SOCIAL_SOURCES = ['pinterest', 'reddit'];
+const DUNDAS_MAX_REFERENCE_RESULTS = 3;
+const DUNDAS_REFERENCE_NEGATIVE_TOKENS = [
+  'logo',
+  'logos',
+  'watermark',
+  'text',
+  'subtitle',
+  'captions',
+  'poster',
+  'flyer',
+  'infographic',
+  'meme',
+  'quote',
+  'screenshot',
+  'vector',
+  'illustration',
+  'cartoon',
+  'graphic',
+];
+const DUNDAS_REFERENCE_EXCLUSION_PATTERN = /\b(logo|logos|watermark|text|subtitle|captions?|poster|flyer|infographic|meme|quote|screenshot|vector|illustration|cartoon|graphic|banner|thumbnail|icon|overlay)\b/i;
+const DUNDAS_REFERENCE_PERSON_PATTERN = /\b(person|people|human|portrait|lifestyle|candid|photo|photography|realistic|natural|pov|selfie|outdoor|indoor)\b/i;
+const PINTEREST_PIN_PATH_PATTERN = /\/pin\//i;
+const REDDIT_POST_PATH_PATTERN = /\/r\/[^/]+\/comments\/[^/]+/i;
+const REDDIT_REFERENCE_EXCLUSION_PATTERN = /\b(prompt|nanobanana|midjourney|stable diffusion|flux|workflow|tutorial)\b/i;
+const REDDIT_REFERENCE_PERSON_PATTERN = /\b(person|people|portrait|selfie|candid|lifestyle|woman|man|guy|girl|model|pov)\b/i;
+const REDDIT_REFERENCE_PREFERRED_SUBREDDITS = new Set([
+  'pics',
+  'portraits',
+  'itookapicture',
+  'streetphotography',
+  'photography',
+]);
 
 const formatTimestamp = (value) =>
   new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -235,6 +274,21 @@ const resolveEffectiveAgentMode = ({ email = '' }) => {
   return 'quick';
 };
 
+const isDundasLifeEmail = (email = '') => {
+  const domain = extractEmailDomain(email);
+  if (!domain) return false;
+  return domain === DUNDAS_EMAIL_DOMAIN || domain.endsWith(`.${DUNDAS_EMAIL_DOMAIN}`);
+};
+
+const detectDundasFromText = (...values) => {
+  const combined = values
+    .map((value) => String(value || '').trim())
+    .filter(Boolean)
+    .join('\n');
+  if (!combined) return false;
+  return DUNDAS_TEXT_PATTERN.test(combined);
+};
+
 const parseGcsUri = (videoUri) => {
   if (!videoUri || !videoUri.startsWith('gs://')) return null;
   const match = videoUri.match(/^gs:\/\/([^/]+)\/(.+)$/);
@@ -262,6 +316,705 @@ const normalizeFirstFrameAspectRatio = (value = '16:9') => {
   if (ratio === '9:16') return '9:16';
   if (ratio === '1:1') return '1:1';
   return '16:9';
+};
+
+const normalizeResolution = (value = '1080p') => {
+  const normalized = String(value || '').trim().toLowerCase();
+  if (normalized === '720p' || normalized === '1080p' || normalized === '4k') return normalized;
+  return '1080p';
+};
+
+const stripHtmlTags = (value = '') => String(value || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+
+const decodeDuckDuckGoUrl = (href = '') => {
+  try {
+    const absolute = href.startsWith('http') ? href : `https://duckduckgo.com${href}`;
+    const parsed = new URL(absolute);
+    const redirected = parsed.searchParams.get('uddg');
+    return redirected ? decodeURIComponent(redirected) : absolute;
+  } catch {
+    return href;
+  }
+};
+
+const searchDuckDuckGo = async (query = '', maxResults = 4) => {
+  const normalizedQuery = String(query || '').trim();
+  if (!normalizedQuery) return [];
+  try {
+    const searchUrl = `https://duckduckgo.com/html/?q=${encodeURIComponent(normalizedQuery)}`;
+    const response = await fetch(searchUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; Veo3Gen/1.0)',
+      },
+    });
+    if (!response.ok) return [];
+    const html = await response.text();
+    const linkRegex = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+    const snippetRegex = /<a[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi;
+
+    const links = [];
+    let match;
+    while ((match = linkRegex.exec(html)) !== null && links.length < maxResults) {
+      links.push({
+        url: decodeDuckDuckGoUrl(match[1]),
+        title: stripHtmlTags(match[2]),
+      });
+    }
+
+    const snippets = [];
+    while ((match = snippetRegex.exec(html)) !== null && snippets.length < maxResults) {
+      snippets.push(stripHtmlTags(match[1]));
+    }
+
+    return links.map((item, index) => ({
+      ...item,
+      snippet: snippets[index] || '',
+    }));
+  } catch (error) {
+    console.warn('DuckDuckGo search failed:', error instanceof Error ? error.message : String(error));
+    return [];
+  }
+};
+
+const extractDomainFromUrl = (value = '') => {
+  try {
+    return new URL(String(value || '')).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+};
+
+const isPinterestPinCandidateUrl = (value = '') => {
+  try {
+    const parsed = new URL(String(value || '').trim());
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const path = String(parsed.pathname || '').toLowerCase();
+    if (host === 'pin.it' || host.endsWith('.pin.it')) return true;
+    if (host === 'i.pinimg.com' || host.endsWith('.pinimg.com')) return true;
+    if (host === 'pinterest.com' || host.endsWith('.pinterest.com')) {
+      return PINTEREST_PIN_PATH_PATTERN.test(path);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+};
+
+const isPinterestDomain = (value = '') => {
+  const host = String(value || '').toLowerCase().replace(/^www\./, '');
+  return host === 'pinterest.com' || host.endsWith('.pinterest.com') || host === 'pin.it' || host.endsWith('.pin.it') || host === 'i.pinimg.com' || host.endsWith('.pinimg.com');
+};
+
+const normalizeHttpUrl = (value = '', baseUrl = '') => {
+  const candidate = String(value || '').trim();
+  if (!candidate) return '';
+  try {
+    const resolved = baseUrl ? new URL(candidate, baseUrl) : new URL(candidate);
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return '';
+    return resolved.toString();
+  } catch {
+    return '';
+  }
+};
+
+const extractHtmlMetaTag = (html = '', property = '') => {
+  const escaped = String(property || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!escaped) return '';
+  const patterns = [
+    new RegExp(`<meta[^>]+property=["']${escaped}["'][^>]+content=["']([^"']+)["'][^>]*>`, 'i'),
+    new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+property=["']${escaped}["'][^>]*>`, 'i'),
+    new RegExp(`<meta[^>]+name=["']${escaped}["'][^>]+content=["']([^"']+)["'][^>]*>`, 'i'),
+    new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+name=["']${escaped}["'][^>]*>`, 'i'),
+  ];
+  for (const pattern of patterns) {
+    const match = String(html || '').match(pattern);
+    if (match?.[1]) return stripHtmlTags(match[1]).trim();
+  }
+  return '';
+};
+
+const extractTitleFromHtml = (html = '') => {
+  const match = String(html || '').match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  return match?.[1] ? stripHtmlTags(match[1]).trim() : '';
+};
+
+const decodeHtmlEntityString = (value = '') =>
+  String(value || '')
+    .replace(/&amp;/gi, '&')
+    .replace(/&#x2F;/gi, '/')
+    .replace(/&#x3A;/gi, ':')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, '\'');
+
+const isRedditDomain = (value = '') => {
+  const host = String(value || '').toLowerCase().replace(/^www\./, '');
+  return host === 'reddit.com' || host.endsWith('.reddit.com') || host === 'redd.it' || host.endsWith('.redd.it');
+};
+
+const isPinImgDomain = (value = '') => {
+  const host = String(value || '').toLowerCase().replace(/^www\./, '');
+  return host === 'i.pinimg.com' || host.endsWith('.pinimg.com');
+};
+
+const buildRedditJsonEndpoint = (value = '') => {
+  try {
+    const parsed = new URL(String(value || '').trim());
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    if (!(host === 'reddit.com' || host.endsWith('.reddit.com'))) return '';
+    const pathname = String(parsed.pathname || '').replace(/\/+$/, '');
+    if (!REDDIT_POST_PATH_PATTERN.test(pathname)) return '';
+    const jsonPath = pathname.endsWith('.json') ? pathname : `${pathname}.json`;
+    const query = parsed.searchParams.toString();
+    return `${parsed.origin}${jsonPath}${query ? `?${query}&raw_json=1` : '?raw_json=1'}`;
+  } catch {
+    return '';
+  }
+};
+
+const pickFirstValidImageUrl = (values = [], baseUrl = '', { requirePinImg = false } = {}) => {
+  for (const raw of values) {
+    const decoded = decodeHtmlEntityString(String(raw || '').trim());
+    const normalized = normalizeHttpUrl(decoded, baseUrl);
+    if (!normalized || !isLikelyReferenceImageUrl(normalized)) continue;
+    if (requirePinImg && !isPinImgDomain(extractDomainFromUrl(normalized))) continue;
+    return normalized;
+  }
+  return '';
+};
+
+const extractRedditPreviewFromPayload = (payload = null, sourcePageUrl = '') => {
+  const postData = Array.isArray(payload)
+    ? payload?.[0]?.data?.children?.[0]?.data
+    : payload?.data?.children?.[0]?.data;
+  if (!postData || typeof postData !== 'object') return '';
+  const candidateUrls = [
+    postData.url_overridden_by_dest,
+    postData.url,
+    postData.preview?.images?.[0]?.source?.url,
+    postData.thumbnail,
+  ];
+  const mediaMetadata = postData.media_metadata && typeof postData.media_metadata === 'object'
+    ? Object.values(postData.media_metadata)
+    : [];
+  for (const mediaItem of mediaMetadata) {
+    candidateUrls.push(mediaItem?.s?.u, mediaItem?.s?.gif, mediaItem?.p?.[0]?.u);
+  }
+  return pickFirstValidImageUrl(candidateUrls, sourcePageUrl);
+};
+
+const fetchPinterestOEmbedPreviewImage = async (sourcePageUrl = '') => {
+  const normalizedPageUrl = normalizeHttpUrl(sourcePageUrl);
+  if (!normalizedPageUrl) return '';
+  try {
+    const endpoint = `https://www.pinterest.com/oembed.json?url=${encodeURIComponent(normalizedPageUrl)}`;
+    const response = await fetch(endpoint, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; Veo3Gen/1.0)',
+      },
+    });
+    if (!response.ok) return '';
+    const payload = await response.json();
+    const thumbnailCandidate = pickFirstValidImageUrl(
+      [payload?.thumbnail_url],
+      normalizedPageUrl,
+      { requirePinImg: true }
+    );
+    if (thumbnailCandidate) return thumbnailCandidate;
+    const embedImageCandidate = extractFirstImageFromHtml(String(payload?.html || ''), normalizedPageUrl);
+    if (!embedImageCandidate) return '';
+    if (!isPinImgDomain(extractDomainFromUrl(embedImageCandidate))) return '';
+    return embedImageCandidate;
+  } catch {
+    return '';
+  }
+};
+
+const fetchRedditPostPreviewImage = async (sourcePageUrl = '') => {
+  const normalizedPageUrl = normalizeHttpUrl(sourcePageUrl);
+  if (!normalizedPageUrl) return '';
+  const redditJsonUrl = buildRedditJsonEndpoint(normalizedPageUrl);
+  if (!redditJsonUrl) return '';
+  try {
+    const response = await fetch(redditJsonUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; Veo3Gen/1.0)',
+        Accept: 'application/json',
+      },
+    });
+    if (!response.ok) return '';
+    const payload = await response.json();
+    return extractRedditPreviewFromPayload(payload, normalizedPageUrl);
+  } catch {
+    return '';
+  }
+};
+
+const fetchRedditOEmbedPreviewImage = async (sourcePageUrl = '') => {
+  const normalizedPageUrl = normalizeHttpUrl(sourcePageUrl);
+  if (!normalizedPageUrl) return '';
+  try {
+    const endpoint = `https://www.reddit.com/oembed?url=${encodeURIComponent(normalizedPageUrl)}&format=json`;
+    const response = await fetch(endpoint, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; Veo3Gen/1.0)',
+      },
+    });
+    if (!response.ok) return '';
+    const payload = await response.json();
+    return pickFirstValidImageUrl([payload?.thumbnail_url], normalizedPageUrl);
+  } catch {
+    return '';
+  }
+};
+
+const searchRedditReferencePosts = async ({ query = '', maxResults = 12 } = {}) => {
+  const normalizedQuery = String(query || '').trim();
+  if (!normalizedQuery) return [];
+  const cappedLimit = Math.max(1, Math.min(40, Number(maxResults || 12)));
+  const endpoints = [
+    `https://www.reddit.com/search.json?q=${encodeURIComponent(normalizedQuery)}&sort=relevance&limit=${cappedLimit}&type=link&raw_json=1`,
+    ...Array.from(REDDIT_REFERENCE_PREFERRED_SUBREDDITS).map((subreddit) =>
+      `https://www.reddit.com/r/${encodeURIComponent(subreddit)}/search.json?q=${encodeURIComponent(normalizedQuery)}&restrict_sr=on&sort=relevance&limit=8&type=link&raw_json=1`
+    ),
+  ];
+  const references = [];
+  const seenPermalinks = new Set();
+  for (const endpoint of endpoints) {
+    if (references.length >= cappedLimit) break;
+    let payload = null;
+    try {
+      const response = await fetch(endpoint, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; Veo3Gen/1.0)',
+          Accept: 'application/json',
+        },
+      });
+      if (!response.ok) continue;
+      const rawText = await response.text();
+      try {
+        payload = JSON.parse(rawText);
+      } catch {
+        continue;
+      }
+    } catch {
+      continue;
+    }
+    const rows = Array.isArray(payload?.data?.children) ? payload.data.children : [];
+    for (const row of rows) {
+      if (references.length >= cappedLimit) break;
+      const post = row?.data && typeof row.data === 'object' ? row.data : null;
+      if (!post) continue;
+      if (Boolean(post?.over_18)) continue;
+      const hasImagePreview = Boolean(
+        post?.post_hint === 'image' ||
+        post?.preview?.images?.[0]?.source?.url ||
+        post?.url_overridden_by_dest ||
+        post?.url
+      );
+      if (!hasImagePreview) continue;
+      const permalink = normalizeHttpUrl(post?.permalink ? `https://www.reddit.com${post.permalink}` : '');
+      if (!permalink || !REDDIT_POST_PATH_PATTERN.test(new URL(permalink).pathname)) continue;
+      const permalinkKey = permalink.toLowerCase();
+      if (seenPermalinks.has(permalinkKey)) continue;
+      const title = String(post?.title || '').trim();
+      const snippet = String(post?.selftext || post?.subreddit_name_prefixed || '').replace(/\s+/g, ' ').trim();
+      if (REDDIT_REFERENCE_EXCLUSION_PATTERN.test(`${title} ${snippet}`)) continue;
+      const subreddit = String(post?.subreddit || '').trim().toLowerCase();
+      const hasPersonCue = REDDIT_REFERENCE_PERSON_PATTERN.test(`${title} ${snippet}`);
+      if (!REDDIT_REFERENCE_PREFERRED_SUBREDDITS.has(subreddit) && !hasPersonCue) continue;
+      const candidatePreviewImageUrl = pickFirstValidImageUrl(
+        [
+          post?.preview?.images?.[0]?.source?.url,
+          post?.thumbnail,
+          post?.url_overridden_by_dest,
+          post?.url,
+        ],
+        permalink
+      );
+      if (!candidatePreviewImageUrl) continue;
+      if (!isLikelyCleanPersonReference({
+        title,
+        snippet,
+        url: permalink,
+        imageUrl: candidatePreviewImageUrl,
+      })) continue;
+      seenPermalinks.add(permalinkKey);
+      references.push({
+        source: 'reddit',
+        title: title || 'Reddit reference',
+        url: permalink,
+        domain: 'reddit.com',
+        snippet,
+        candidatePreviewImageUrl,
+        sourcePageUrl: permalink,
+      });
+    }
+  }
+  return references;
+};
+
+const isLikelyReferenceImageUrl = (value = '') => {
+  const normalized = String(value || '').toLowerCase();
+  if (!normalized) return false;
+  if (normalized.includes('logo') || normalized.includes('favicon') || normalized.includes('sprite')) return false;
+  return /\.(png|jpe?g|webp|avif)(\?|#|$)/i.test(normalized) || normalized.includes('i.pinimg.com');
+};
+
+const isLikelyCleanPersonReference = ({
+  title = '',
+  snippet = '',
+  url = '',
+  imageUrl = '',
+} = {}) => {
+  const combined = [title, snippet, url, imageUrl]
+    .map((value) => String(value || '').trim())
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  if (!combined) return false;
+  if (DUNDAS_REFERENCE_EXCLUSION_PATTERN.test(combined)) return false;
+  return DUNDAS_REFERENCE_PERSON_PATTERN.test(combined);
+};
+
+const extractFirstImageFromHtml = (html = '', baseUrl = '') => {
+  const source = String(html || '');
+  if (!source) return '';
+  const candidates = [];
+
+  const imageMeta = decodeHtmlEntityString(
+    extractHtmlMetaTag(source, 'og:image') || extractHtmlMetaTag(source, 'twitter:image')
+  );
+  if (imageMeta) candidates.push(imageMeta);
+
+  const imgTagRegex = /<img[^>]+src=["']([^"']+)["']/gi;
+  let imgTagMatch;
+  while ((imgTagMatch = imgTagRegex.exec(source)) !== null && candidates.length < 24) {
+    candidates.push(decodeHtmlEntityString(String(imgTagMatch[1] || '').trim()));
+  }
+
+  const absoluteImageRegex = /https?:\/\/[^"'\s<>]+/gi;
+  let absoluteMatch;
+  while ((absoluteMatch = absoluteImageRegex.exec(source)) !== null && candidates.length < 48) {
+    const candidate = decodeHtmlEntityString(String(absoluteMatch[0] || '').trim());
+    if (!candidate) continue;
+    if (!isLikelyReferenceImageUrl(candidate)) continue;
+    candidates.push(candidate);
+  }
+
+  const seen = new Set();
+  for (const raw of candidates) {
+    const normalized = normalizeHttpUrl(raw, baseUrl);
+    if (!normalized) continue;
+    if (!isLikelyReferenceImageUrl(normalized)) continue;
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    return normalized;
+  }
+  return '';
+};
+
+const fetchUrlMetadata = async (url = '') => {
+  const normalized = normalizeHttpUrl(url);
+  if (!normalized) return {};
+  try {
+    const response = await fetch(normalized, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; Veo3Gen/1.0)',
+      },
+    });
+    if (!response.ok) return {};
+    const finalUrl = normalizeHttpUrl(String(response.url || '').trim() || normalized, normalized);
+    const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('image/')) {
+      return {
+        title: '',
+        description: '',
+        image: finalUrl || normalized,
+      };
+    }
+    if (!contentType.includes('text/html')) return {};
+    const html = await response.text();
+    const metaImageCandidate =
+      extractHtmlMetaTag(html, 'og:image') ||
+      extractHtmlMetaTag(html, 'og:image:secure_url') ||
+      extractHtmlMetaTag(html, 'twitter:image') ||
+      extractHtmlMetaTag(html, 'twitter:image:src');
+    const metaImage = normalizeHttpUrl(
+      decodeHtmlEntityString(metaImageCandidate),
+      finalUrl || normalized
+    );
+    return {
+      title: extractTitleFromHtml(html),
+      description: extractHtmlMetaTag(html, 'og:description') || extractHtmlMetaTag(html, 'description'),
+      image: metaImage || extractFirstImageFromHtml(html, finalUrl || normalized),
+    };
+  } catch {
+    return {};
+  }
+};
+
+const collectDundasVisualReferences = async ({
+  prompt = '',
+  userResponse = '',
+  previousPlan = '',
+  userId = '',
+  bucketName = '',
+  apiBaseUrl = '',
+}) => {
+  const seed = [prompt, userResponse, previousPlan].map((value) => String(value || '').trim()).filter(Boolean).join(' ');
+  const normalizedSeed = seed || 'dundas life insurance client story';
+  const naturalSettingSuffix = 'realistic person POV natural background candid lifestyle photo';
+  const exclusionSuffix = DUNDAS_REFERENCE_NEGATIVE_TOKENS.map((token) => `-${token}`).join(' ');
+
+  const collected = [];
+  const sourcePriority = new Map([
+    ['pinterest', 0],
+    ['reddit', 1],
+  ]);
+  const sourceTargetMinimums = new Map(
+    DUNDAS_REFERENCE_REQUIRED_SOCIAL_SOURCES.map((source) => [source, 1])
+  );
+  const queryVariants = [
+    `${normalizedSeed} ${naturalSettingSuffix}`.trim(),
+    `${naturalSettingSuffix} authentic person portrait`.trim(),
+    'realistic person portrait natural background candid lifestyle'.trim(),
+  ];
+  for (const sourceConfig of DUNDAS_REFERENCE_SOURCE_QUERIES) {
+    for (const queryBase of queryVariants) {
+      const query = `${sourceConfig.queryPrefix} ${queryBase} ${exclusionSuffix}`.trim();
+      const results = await searchDuckDuckGo(query, 10);
+      for (const item of results) {
+        const url = normalizeHttpUrl(String(item?.url || '').trim());
+        if (!url) continue;
+        const domain = extractDomainFromUrl(url);
+        if (!domain) continue;
+        if (sourceConfig.source === 'pinterest') {
+          if (!isPinterestDomain(domain)) continue;
+          if (!isPinterestPinCandidateUrl(url)) continue;
+        }
+        if (sourceConfig.source === 'reddit' && !isRedditDomain(domain)) {
+          continue;
+        }
+        const title = String(item?.title || 'Reference').trim();
+        const snippet = String(item?.snippet || '').trim();
+        collected.push({
+          source: sourceConfig.source,
+          title,
+          url,
+          domain,
+          snippet,
+        });
+      }
+    }
+  }
+
+  const existingRedditCount = collected.filter(
+    (item) => String(item?.source || '').trim().toLowerCase() === 'reddit'
+  ).length;
+  if (existingRedditCount < DUNDAS_MAX_REFERENCE_RESULTS) {
+    const redditFallbackQuery = 'person portrait candid lifestyle natural background photo';
+    const redditFallbackReferences = await searchRedditReferencePosts({
+      query: redditFallbackQuery,
+      maxResults: DUNDAS_MAX_REFERENCE_RESULTS * 8,
+    });
+    for (const item of redditFallbackReferences) {
+      collected.push(item);
+    }
+  }
+
+  const deduped = [];
+  const seen = new Set();
+  const prioritizedCollected = [...collected].sort((a, b) => {
+    const aPriority = Number(sourcePriority.get(String(a?.source || '').toLowerCase()) ?? 9);
+    const bPriority = Number(sourcePriority.get(String(b?.source || '').toLowerCase()) ?? 9);
+    return aPriority - bPriority;
+  });
+  for (const item of prioritizedCollected) {
+    const key = item.url.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(item);
+    if (deduped.length >= DUNDAS_MAX_REFERENCE_RESULTS * 12) break;
+  }
+
+  const resolvePreviewImageForItem = async ({ item = {}, metadataImage = '' }) => {
+    const source = String(item?.source || '').trim().toLowerCase();
+    const sourcePageUrl = String(item?.url || '').trim();
+    const candidatePreviewImageUrl = pickFirstValidImageUrl(
+      [item?.candidatePreviewImageUrl],
+      sourcePageUrl,
+      { requirePinImg: source === 'pinterest' }
+    );
+    if (candidatePreviewImageUrl) return candidatePreviewImageUrl;
+    const metadataCandidate = pickFirstValidImageUrl([metadataImage], sourcePageUrl, {
+      requirePinImg: source === 'pinterest',
+    });
+    if (metadataCandidate) return metadataCandidate;
+    if (source === 'pinterest') {
+      return fetchPinterestOEmbedPreviewImage(sourcePageUrl);
+    }
+    if (source === 'reddit') {
+      const redditPreview = await fetchRedditPostPreviewImage(sourcePageUrl);
+      if (redditPreview) return redditPreview;
+      return fetchRedditOEmbedPreviewImage(sourcePageUrl);
+    }
+    return '';
+  };
+
+  const enrichedWithPreviewRaw = await Promise.all(
+    deduped.map(async (item) => {
+      const directUrl = normalizeHttpUrl(String(item.url || '').trim());
+      const directDomain = extractDomainFromUrl(directUrl);
+      const canUseDirectImage = Boolean(
+        directUrl &&
+        isLikelyReferenceImageUrl(directUrl) &&
+        (item.source !== 'pinterest' || isPinImgDomain(directDomain))
+      );
+      if (canUseDirectImage) {
+        const strictFromDirect = isLikelyCleanPersonReference({
+          title: item.title,
+          snippet: item.snippet,
+          url: directUrl,
+          imageUrl: directUrl,
+        });
+        return {
+          ...item,
+          title: String(item.title || 'Reference').trim(),
+          snippet: String(item.snippet || '').trim(),
+          previewImageUrl: directUrl,
+          sourceImageUrl: directUrl,
+          sourcePageUrl: directUrl,
+          isStrictMatch: strictFromDirect,
+        };
+      }
+      const metadata = await fetchUrlMetadata(item.url);
+      const title = String(item.title || metadata.title || 'Reference').trim();
+      const snippet = String(item.snippet || metadata.description || '').trim();
+      const previewImageUrl = await resolvePreviewImageForItem({
+        item,
+        metadataImage: metadata.image || '',
+      });
+      if (!previewImageUrl) {
+        return null;
+      }
+      const isStrictMatch = isLikelyCleanPersonReference({
+        title,
+        snippet,
+        url: item.url,
+        imageUrl: previewImageUrl,
+      });
+      return {
+        ...item,
+        title,
+        snippet,
+        previewImageUrl,
+        sourceImageUrl: previewImageUrl,
+        sourcePageUrl: item.url,
+        isStrictMatch,
+      };
+    })
+  );
+  const enrichedCandidates = enrichedWithPreviewRaw.filter(Boolean);
+  const orderedCandidates = [...enrichedCandidates].sort((a, b) => {
+    const aPriority = Number(sourcePriority.get(String(a?.source || '').toLowerCase()) ?? 9);
+    const bPriority = Number(sourcePriority.get(String(b?.source || '').toLowerCase()) ?? 9);
+    if (aPriority !== bPriority) return aPriority - bPriority;
+    if (Boolean(a?.isStrictMatch) !== Boolean(b?.isStrictMatch)) {
+      return a?.isStrictMatch ? -1 : 1;
+    }
+    return 0;
+  });
+  const picked = [];
+  const pickedKeys = new Set();
+  const pickedBySource = new Map();
+  const pushCandidate = (candidate) => {
+    if (!candidate || picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) return;
+    const key = String(candidate?.url || '').trim().toLowerCase();
+    if (!key || pickedKeys.has(key)) return;
+    pickedKeys.add(key);
+    picked.push(candidate);
+    const source = String(candidate?.source || '').trim().toLowerCase();
+    pickedBySource.set(source, Number(pickedBySource.get(source) || 0) + 1);
+  };
+  for (const [source, minimumCount] of sourceTargetMinimums.entries()) {
+    for (const candidate of orderedCandidates) {
+      if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
+      if (String(candidate?.source || '').trim().toLowerCase() !== source) continue;
+      const sourceCount = Number(pickedBySource.get(source) || 0);
+      if (sourceCount >= minimumCount) break;
+      pushCandidate(candidate);
+    }
+  }
+  for (const candidate of orderedCandidates) {
+    if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
+    pushCandidate(candidate);
+  }
+  const enrichedWithPreview = picked.slice(0, DUNDAS_MAX_REFERENCE_RESULTS);
+
+  const enriched = await Promise.all(
+    enrichedWithPreview.map(async (item) => {
+      const previewImageUrl = String(item.previewImageUrl || '').trim();
+      if (!previewImageUrl || !userId || !bucketName) {
+        return {
+          ...item,
+          imageGcsUri: '',
+          imageMimeType: '',
+          imageSource: 'web_reference',
+        };
+      }
+      const imported = await importRemoteReferenceImageToGcs({
+        userId,
+        imageUrl: previewImageUrl,
+        bucketName,
+        apiBaseUrl,
+      });
+      if (!imported?.gcsUri) {
+        return {
+          ...item,
+          imageGcsUri: '',
+          imageMimeType: '',
+          imageSource: 'web_reference',
+        };
+      }
+      return {
+        ...item,
+        previewImageUrl: String(
+          imported.previewCdnUrl || previewImageUrl || imported.compressedPreviewUrl || imported.previewUrl
+        ).trim(),
+        sourceImageUrl: String(item.sourceImageUrl || previewImageUrl).trim(),
+        imageGcsUri: String(imported.gcsUri || '').trim(),
+        imageMimeType: String(imported.mimeType || '').trim(),
+        imageSource: 'web_reference_imported',
+      };
+    })
+  );
+
+  return enriched.map((item, index) => {
+    const sourcePageUrl = String(item.sourcePageUrl || item.url || '').trim();
+    const directImageUrl = String(item.sourceImageUrl || item.previewImageUrl || item.url || '').trim();
+    const source = String(item.source || '').trim().toLowerCase();
+    const resolvedUrl = sourcePageUrl || directImageUrl;
+    const sourceDomain =
+      source === 'pinterest'
+        ? 'pinterest.com'
+        : source === 'reddit'
+          ? 'reddit.com'
+          : extractDomainFromUrl(resolvedUrl) || item.domain || extractDomainFromUrl(directImageUrl);
+    return {
+      rank: index + 1,
+      title: item.title || `Reference ${index + 1}`,
+      url: resolvedUrl,
+      domain: sourceDomain,
+      reason: `${source || 'web'} cue for realistic person POV in natural background.`,
+      style_tags: ['realistic', 'person_pov', 'natural_background'],
+      previewImageUrl: String(item.previewImageUrl || directImageUrl).trim(),
+      imageGcsUri: String(item.imageGcsUri || '').trim(),
+      imageMimeType: String(item.imageMimeType || '').trim(),
+      imageSource: String(item.imageSource || 'web_reference').trim(),
+      sourcePageUrl: String(item.sourcePageUrl || item.url || '').trim(),
+    };
+  });
 };
 
 const isModelNotFoundErrorMessage = (value = '') => {
@@ -294,10 +1047,41 @@ const BASE64_IMAGE_MIN_LENGTH = 128;
 
 const normalizeMimeTypeCandidate = (value = '') => {
   const normalized = String(value || '').trim().toLowerCase();
-  if (!normalized) return '';
-  if (IMAGE_MIME_TYPE_PATTERN.test(normalized)) return normalized;
+  const normalizedWithoutParams = normalized.split(';')[0].trim();
+  if (!normalizedWithoutParams) return '';
+  if (IMAGE_MIME_TYPE_PATTERN.test(normalizedWithoutParams)) return normalizedWithoutParams;
   return '';
 };
+
+const inferImageMimeTypeFromUrl = (value = '') => {
+  const normalizedUrl = String(value || '').trim().toLowerCase();
+  if (!normalizedUrl) return '';
+  if (normalizedUrl.includes('.png')) return 'image/png';
+  if (normalizedUrl.includes('.webp')) return 'image/webp';
+  if (normalizedUrl.includes('.gif')) return 'image/gif';
+  if (normalizedUrl.includes('.jpg') || normalizedUrl.includes('.jpeg')) return 'image/jpeg';
+  if (normalizedUrl.includes('.avif')) return 'image/avif';
+  return '';
+};
+
+const pickSafeReferenceFileExt = (mimeType = '') => {
+  const normalized = String(mimeType || '').trim().toLowerCase();
+  if (normalized.includes('png')) return 'png';
+  if (normalized.includes('webp')) return 'webp';
+  if (normalized.includes('gif')) return 'gif';
+  if (normalized.includes('avif')) return 'avif';
+  return 'jpg';
+};
+
+const resolveRemoteImageMimeType = ({ headerMimeType = '', imageUrl = '' }) => {
+  const fromHeader = normalizeMimeTypeCandidate(headerMimeType);
+  if (fromHeader) return fromHeader;
+  const fromUrl = inferImageMimeTypeFromUrl(imageUrl);
+  if (fromUrl) return fromUrl;
+  return 'image/jpeg';
+};
+
+const isHttpImageUrl = (value = '') => Boolean(normalizeHttpUrl(value));
 
 const decodePossibleBase64 = (value = '') => {
   const trimmed = String(value || '').trim();
@@ -511,12 +1295,74 @@ const buildFirstFramePrompt = ({
   };
 };
 
+const buildDundasFirstFramePrompt = ({
+  prompt = '',
+  userResponse = '',
+  previousPlan = '',
+  collectionItems = [],
+}) => {
+  const references = (Array.isArray(collectionItems) ? collectionItems : [])
+    .slice(0, DUNDAS_MAX_REFERENCE_RESULTS)
+    .map((item, index) => {
+      const title = String(item?.title || `Reference ${index + 1}`).trim();
+      const domain = String(item?.domain || '').trim();
+      const reason = String(item?.reason || '').trim();
+      return `${index + 1}. ${title}${domain ? ` (${domain})` : ''}${reason ? ` — ${reason}` : ''}`;
+    })
+    .join('\n');
+
+  return [
+    prompt,
+    userResponse ? `Client refinement: ${userResponse}` : '',
+    previousPlan ? `Plan notes: ${previousPlan}` : '',
+    'Dundas Life workflow objective: realistic human POV testimonial style.',
+    'Person should feel authentic, in a natural everyday background with believable lighting and wardrobe.',
+    'Avoid polished ad-model look. Keep candid expression and natural micro-detail.',
+    references ? `Visual reference cues:\n${references}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+};
+
+const shouldRetryFirstFrameWithoutReference = ({ statusCode = 0, errorText = '' } = {}) => {
+  const normalized = String(errorText || '').toLowerCase();
+  if (!normalized) return false;
+  if (![400, 422, 500].includes(Number(statusCode || 0))) return false;
+  return (
+    normalized.includes('unknown name') ||
+    normalized.includes('invalid argument') ||
+    normalized.includes('unsupported') ||
+    normalized.includes('instances[0].image') ||
+    normalized.includes('reference image') ||
+    normalized.includes('mime') ||
+    normalized.includes('"status":"internal"') ||
+    normalized.includes('internal error')
+  );
+};
+
+const shouldTryNextFirstFrameModel = ({ statusCode = 0, errorText = '' } = {}) => {
+  const normalized = String(errorText || '').toLowerCase();
+  const code = Number(statusCode || 0);
+  if ([429, 500, 502, 503, 504].includes(code)) return true;
+  return (
+    normalized.includes('"status":"internal"') ||
+    normalized.includes('internal error') ||
+    normalized.includes('service unavailable') ||
+    normalized.includes('resource exhausted') ||
+    normalized.includes('quota exceeded') ||
+    normalized.includes('deadline exceeded') ||
+    normalized.includes('backend error')
+  );
+};
+
 const generateFirstFrameImage = async ({
   prompt = '',
   userResponse = '',
   previousPlan = '',
   ratio = '16:9',
   templateVariant = '',
+  referenceImageUri = '',
+  referenceImageMimeType = '',
   projectId = '',
   location = 'us-central1',
 }) => {
@@ -538,18 +1384,18 @@ const generateFirstFrameImage = async ({
 
   const modelCandidates = normalizeImageModelCandidates();
   const aspectRatio = normalizeFirstFrameAspectRatio(ratio);
+  const normalizedReferenceImageUri = String(referenceImageUri || '').trim();
+  const normalizedReferenceImageMimeType =
+    String(referenceImageMimeType || '').trim() ||
+    inferImageMimeTypeFromUrl(normalizedReferenceImageUri) ||
+    'image/jpeg';
   let lastError = null;
 
   for (const modelId of modelCandidates) {
     try {
       const predictUrl = `https://${location}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${location}/publishers/google/models/${modelId}:predict`;
-      const response = await fetch(predictUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${bearerToken}`,
-        },
-        body: JSON.stringify({
+      const buildRequestBody = (includeReferenceImage) => {
+        const requestBody = {
           instances: [{ prompt: firstFramePrompt }],
           parameters: {
             sampleCount: 1,
@@ -557,15 +1403,66 @@ const generateFirstFrameImage = async ({
             personGeneration: 'allow_adult',
             safetySetting: 'block_only_high',
           },
-        }),
-      });
+        };
+        if (includeReferenceImage && normalizedReferenceImageUri) {
+          requestBody.instances[0].image = {
+            gcsUri: normalizedReferenceImageUri,
+            mimeType: normalizedReferenceImageMimeType,
+          };
+        }
+        return requestBody;
+      };
+      const callModel = async (includeReferenceImage) => {
+        const response = await fetch(predictUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${bearerToken}`,
+          },
+          body: JSON.stringify(buildRequestBody(includeReferenceImage)),
+        });
+        return response;
+      };
+
+      let response = await callModel(Boolean(normalizedReferenceImageUri));
       if (!response.ok) {
-        const errorText = await response.text();
+        let errorText = await response.text();
+        const initialError = `First-frame generation failed (${response.status}) [${modelId}]: ${errorText}`;
         if (isModelNotFoundErrorMessage(errorText)) {
-          lastError = new Error(errorText);
+          lastError = new Error(initialError);
+          console.warn(`[FirstFrame] Model not found, trying next candidate: ${modelId}`);
           continue;
         }
-        throw new Error(`First-frame generation failed (${response.status}): ${errorText}`);
+        if (
+          normalizedReferenceImageUri &&
+          shouldRetryFirstFrameWithoutReference({
+            statusCode: response.status,
+            errorText,
+          })
+        ) {
+          response = await callModel(false);
+          if (!response.ok) {
+            errorText = await response.text();
+            const noRefError = `First-frame generation failed (${response.status}) [${modelId}] (without reference): ${errorText}`;
+            if (isModelNotFoundErrorMessage(errorText)) {
+              lastError = new Error(noRefError);
+              console.warn(`[FirstFrame] Model not found after no-reference retry, trying next candidate: ${modelId}`);
+              continue;
+            }
+            if (shouldTryNextFirstFrameModel({ statusCode: response.status, errorText })) {
+              lastError = new Error(noRefError);
+              console.warn(`[FirstFrame] Retriable model failure, trying next candidate: ${modelId}`);
+              continue;
+            }
+            throw new Error(noRefError);
+          }
+        } else if (shouldTryNextFirstFrameModel({ statusCode: response.status, errorText })) {
+          lastError = new Error(initialError);
+          console.warn(`[FirstFrame] Retriable model failure, trying next candidate: ${modelId}`);
+          continue;
+        } else {
+          throw new Error(initialError);
+        }
       }
       const payload = await response.json();
       const prediction = findGeneratedImagePrediction(payload);
@@ -588,6 +1485,15 @@ const generateFirstFrameImage = async ({
       const message = error instanceof Error ? error.message : String(error);
       if (isModelNotFoundErrorMessage(message)) {
         lastError = error;
+        console.warn(`[FirstFrame] Model not found in runtime, trying next candidate: ${modelId}`);
+        continue;
+      }
+      if (
+        shouldTryNextFirstFrameModel({ statusCode: 0, errorText: message }) ||
+        message.toLowerCase().includes('returned no image payload')
+      ) {
+        lastError = error;
+        console.warn(`[FirstFrame] Non-fatal model error, trying next candidate: ${modelId}`);
         continue;
       }
       throw error;
@@ -692,6 +1598,129 @@ const getSignedReadUrl = async (file, expiresInMs = 7 * 24 * 60 * 60 * 1000) => 
   } catch (error) {
     console.warn('Unable to create signed preview URL:', error?.message || error);
     return '';
+  }
+};
+
+const persistGeneratedFirstFrame = async ({
+  userId = '',
+  generated = {},
+  bucketName = '',
+  apiBaseUrl = '',
+}) => {
+  if (!userId) {
+    throw new Error('Missing userId for first-frame persistence.');
+  }
+  if (!bucketName) {
+    throw new Error('Missing bucketName for first-frame persistence.');
+  }
+
+  let mimeType = String(generated?.mimeType || 'image/png').trim() || 'image/png';
+  let buffer = null;
+  let sourceGcsUri = '';
+
+  if (generated?.bytesBase64Encoded) {
+    buffer = Buffer.from(generated.bytesBase64Encoded, 'base64');
+  } else if (generated?.gcsUri) {
+    sourceGcsUri = String(generated.gcsUri || '').trim();
+    const parsedSource = parseGcsUri(sourceGcsUri);
+    if (!parsedSource) {
+      throw new Error('Invalid generated image URI from model response.');
+    }
+    const sourceFile = storage.bucket(parsedSource.bucketName).file(parsedSource.objectPath);
+    const [downloaded] = await sourceFile.download();
+    buffer = downloaded;
+    const [meta] = await sourceFile.getMetadata();
+    if (meta?.contentType) mimeType = String(meta.contentType);
+  }
+
+  if (!buffer || !buffer.length) {
+    throw new Error('Generated first frame contains no image bytes.');
+  }
+
+  const ext = extensionFromMimeType(mimeType);
+  const objectPath = `reference-images/${userId}/${Date.now()}-${randomUUID()}.${ext}`;
+  const file = storage.bucket(bucketName).file(objectPath);
+  await file.save(buffer, {
+    contentType: mimeType,
+    resumable: false,
+    metadata: {
+      cacheControl: 'private, max-age=31536000, immutable',
+    },
+  });
+  const gcsUri = `gs://${bucketName}/${objectPath}`;
+
+  const compressedPreview = await createCompressedPreviewImage({ buffer, mimeType });
+  const compressedExt = extensionFromMimeType(compressedPreview.mimeType);
+  const previewObjectPath = `reference-images/${userId}/previews/${Date.now()}-${randomUUID()}.${compressedExt}`;
+  const previewFile = storage.bucket(bucketName).file(previewObjectPath);
+  await previewFile.save(compressedPreview.buffer, {
+    contentType: compressedPreview.mimeType,
+    resumable: false,
+    metadata: {
+      cacheControl: 'private, max-age=31536000, immutable',
+    },
+  });
+  const previewCdnUrl = await getSignedReadUrl(previewFile);
+  const previewGcsUri = `gs://${bucketName}/${previewObjectPath}`;
+  const previewUrl = apiBaseUrl
+    ? `${apiBaseUrl}/api/reference-image-file?gcsUri=${encodeURIComponent(previewGcsUri)}`
+    : '';
+
+  return {
+    gcsUri,
+    previewGcsUri,
+    previewUrl,
+    previewCdnUrl: previewCdnUrl || null,
+    compressedPreviewUrl: previewCdnUrl || previewUrl || '',
+    mimeType,
+    modelId: String(generated?.modelId || '').trim(),
+    templateVariant: String(generated?.templateVariant || '').trim(),
+    promptTemplateVersion: String(generated?.promptTemplateVersion || 'v1').trim(),
+    sourceGcsUri,
+  };
+};
+
+const importRemoteReferenceImageToGcs = async ({
+  userId = '',
+  imageUrl = '',
+  bucketName = '',
+  apiBaseUrl = '',
+}) => {
+  const normalizedImageUrl = normalizeHttpUrl(imageUrl);
+  if (!userId || !bucketName || !normalizedImageUrl) return null;
+  try {
+    const response = await fetch(normalizedImageUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; Veo3Gen/1.0)',
+      },
+    });
+    if (!response.ok) return null;
+    const finalImageUrl = String(response.url || normalizedImageUrl).trim() || normalizedImageUrl;
+    const headerMimeType = String(response.headers.get('content-type') || '').trim();
+    const mimeType = resolveRemoteImageMimeType({
+      headerMimeType,
+      imageUrl: finalImageUrl,
+    });
+    const imageBuffer = Buffer.from(await response.arrayBuffer());
+    if (!imageBuffer?.length || imageBuffer.length > 8 * 1024 * 1024) return null;
+
+    const generated = {
+      bytesBase64Encoded: imageBuffer.toString('base64'),
+      mimeType,
+      modelId: 'web-reference-import',
+      templateVariant: '',
+      promptTemplateVersion: 'web-import-v1',
+    };
+    const persisted = await persistGeneratedFirstFrame({
+      userId,
+      generated,
+      bucketName,
+      apiBaseUrl,
+    });
+    return persisted;
+  } catch (error) {
+    console.warn('Remote reference import skipped:', error instanceof Error ? error.message : String(error));
+    return null;
   }
 };
 
@@ -831,8 +1860,10 @@ const estimateGenerationCredits = ({
   const resolutionValue = String(resolution || '1080p').trim().toLowerCase();
   const ratioValue = String(ratio || '16:9').trim();
 
-  const modelMultiplier = modelValue === 'veo-3.1-generate-001' ? 1.65 : 1;
-  const resolutionMultiplier = resolutionValue === '1080p' ? 1.4 : 1;
+  const modelMultiplier =
+    modelValue === 'veo-3.1-generate-001' || modelValue === 'veo-3.1-generate-preview' ? 1.65 : 1;
+  const resolutionMultiplier =
+    resolutionValue === '4k' ? 3.6 : resolutionValue === '1080p' ? 1.4 : 1;
   const ratioMultiplier = ratioValue === '9:16' ? 1.05 : 1;
   const basePerSecond = 10;
 
@@ -1444,7 +2475,7 @@ const executeWorkflowNode = async ({
       outputStorageUri: process.env.VERTEX_OUTPUT_GCS_URI,
       projectId: process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT,
       location: process.env.GCP_LOCATION || 'us-central1',
-      veoModelId: String(config.veoModelId || process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-generate-001'),
+      veoModelId: String(config.veoModelId || process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-generate-preview'),
       skillContext: '',
       memoryContext: '',
     });
@@ -2405,6 +3436,61 @@ app.post('/api/upload-reference-image', requireApiAuth, async (req, res) => {
   }
 });
 
+app.post('/api/import-reference-image', requireApiAuth, async (req, res) => {
+  try {
+    const { userId } = getAuth(req);
+    if (!userId) {
+      res.status(401).send('Unauthorized');
+      return;
+    }
+
+    const imageUrl = String(req.body?.imageUrl || '').trim();
+    const sourceUrl = String(req.body?.sourceUrl || '').trim();
+    const title = String(req.body?.title || '').trim();
+    if (!isHttpImageUrl(imageUrl)) {
+      res.status(400).send('Invalid image URL. Provide an http/https image URL.');
+      return;
+    }
+
+    const bucketName = parseBucketFromOutputUri();
+    if (!bucketName) {
+      res.status(500).send('Missing VERTEX_OUTPUT_GCS_URI bucket configuration');
+      return;
+    }
+
+    const persisted = await importRemoteReferenceImageToGcs({
+      userId,
+      imageUrl,
+      bucketName,
+      apiBaseUrl: buildApiBaseUrl(req),
+    });
+    if (!persisted?.gcsUri) {
+      res.status(400).send('Unable to import remote reference image.');
+      return;
+    }
+
+    res.json({
+      gcsUri: persisted.gcsUri,
+      sourceGcsUri: persisted.sourceGcsUri || null,
+      previewUrl: persisted.previewUrl || '',
+      compressedPreviewUrl: persisted.compressedPreviewUrl || persisted.previewUrl || '',
+      previewCdnUrl: persisted.previewCdnUrl || null,
+      previewGcsUri: persisted.previewGcsUri || null,
+      mimeType: persisted.mimeType || 'image/jpeg',
+      modelId: persisted.modelId || 'web-reference-import',
+      templateVariant: '',
+      promptTemplateVersion: persisted.promptTemplateVersion || 'web-import-v1',
+      sourceUrl,
+      imageUrl: imageUrl,
+      title: title || '',
+      fileExt: pickSafeReferenceFileExt(persisted.mimeType || ''),
+    });
+  } catch (error) {
+    console.error('Import reference image error:', error);
+    res.status(500).send(error instanceof Error ? error.message : 'Failed to import reference image');
+  }
+});
+
 app.post('/api/generate-first-frame', requireApiAuth, async (req, res) => {
   try {
     const { userId } = getAuth(req);
@@ -2418,6 +3504,8 @@ app.post('/api/generate-first-frame', requireApiAuth, async (req, res) => {
     const previousPlan = String(req.body?.previousPlan || '').trim();
     const templateVariant = normalizeFirstFrameTemplateVariant(req.body?.templateVariant || '');
     const ratio = normalizeFirstFrameAspectRatio(req.body?.ratio || '16:9');
+    const referenceImageUri = String(req.body?.referenceImageUri || '').trim();
+    const referenceImageMimeType = String(req.body?.referenceImageMimeType || '').trim();
     const projectId = process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT;
     const location = process.env.GCP_LOCATION || 'us-central1';
     const bucketName = parseBucketFromOutputUri();
@@ -2441,75 +3529,30 @@ app.post('/api/generate-first-frame', requireApiAuth, async (req, res) => {
       previousPlan,
       ratio,
       templateVariant,
+      referenceImageUri,
+      referenceImageMimeType,
       projectId,
       location,
     });
-
-    let mimeType = String(generated.mimeType || 'image/png').trim() || 'image/png';
-    let buffer = null;
-    let sourceGcsUri = '';
-
-    if (generated.bytesBase64Encoded) {
-      buffer = Buffer.from(generated.bytesBase64Encoded, 'base64');
-    } else if (generated.gcsUri) {
-      sourceGcsUri = generated.gcsUri;
-      const parsedSource = parseGcsUri(sourceGcsUri);
-      if (!parsedSource) {
-        throw new Error('Invalid generated image URI from model response.');
-      }
-      const [downloaded] = await storage.bucket(parsedSource.bucketName).file(parsedSource.objectPath).download();
-      buffer = downloaded;
-      const [meta] = await storage.bucket(parsedSource.bucketName).file(parsedSource.objectPath).getMetadata();
-      if (meta?.contentType) mimeType = String(meta.contentType);
-    }
-
-    if (!buffer || !buffer.length) {
-      throw new Error('Generated first frame contains no image bytes.');
-    }
-
-    const ext = extensionFromMimeType(mimeType);
-    const objectPath = `reference-images/${userId}/${Date.now()}-${randomUUID()}.${ext}`;
-    const file = storage.bucket(bucketName).file(objectPath);
-    await file.save(buffer, {
-      contentType: mimeType,
-      resumable: false,
-      metadata: {
-        cacheControl: 'private, max-age=31536000, immutable',
-      },
+    const persisted = await persistGeneratedFirstFrame({
+      userId,
+      generated,
+      bucketName,
+      apiBaseUrl: buildApiBaseUrl(req),
     });
-    const gcsUri = `gs://${bucketName}/${objectPath}`;
-
-    const compressedPreview = await createCompressedPreviewImage({ buffer, mimeType });
-    const compressedExt = extensionFromMimeType(compressedPreview.mimeType);
-    const previewObjectPath = `reference-images/${userId}/previews/${Date.now()}-${randomUUID()}.${compressedExt}`;
-    const previewFile = storage.bucket(bucketName).file(previewObjectPath);
-    await previewFile.save(compressedPreview.buffer, {
-      contentType: compressedPreview.mimeType,
-      resumable: false,
-      metadata: {
-        cacheControl: 'public, max-age=31536000, s-maxage=31536000, immutable',
-      },
-    });
-    const previewGcsUri = `gs://${bucketName}/${previewObjectPath}`;
-    const apiBaseUrl = buildApiBaseUrl(req);
-    const previewUrl = `${apiBaseUrl}/api/reference-image-file?gcsUri=${encodeURIComponent(previewGcsUri)}`;
-    const previewCdnUrl = await getSignedReadUrl(previewFile);
-    const dataUrl = compressedPreview.buffer.length <= 350 * 1024
-      ? `data:${compressedPreview.mimeType};base64,${compressedPreview.buffer.toString('base64')}`
-      : null;
 
     res.json({
-      gcsUri,
-      sourceGcsUri: sourceGcsUri || null,
-      previewUrl,
-      compressedPreviewUrl: previewUrl,
-      previewCdnUrl: previewCdnUrl || null,
-      previewGcsUri,
-      mimeType,
-      modelId: generated.modelId || null,
-      templateVariant: generated.templateVariant || templateVariant || null,
-      promptTemplateVersion: generated.promptTemplateVersion || 'v1',
-      dataUrl,
+      gcsUri: persisted.gcsUri,
+      sourceGcsUri: persisted.sourceGcsUri || null,
+      previewUrl: persisted.previewUrl || '',
+      compressedPreviewUrl: persisted.compressedPreviewUrl || persisted.previewUrl || '',
+      previewCdnUrl: persisted.previewCdnUrl || null,
+      previewGcsUri: persisted.previewGcsUri || null,
+      mimeType: persisted.mimeType || 'image/png',
+      modelId: persisted.modelId || null,
+      templateVariant: persisted.templateVariant || templateVariant || null,
+      promptTemplateVersion: persisted.promptTemplateVersion || 'v1',
+      dataUrl: null,
     });
   } catch (error) {
     console.error('Generate first frame error:', error);
@@ -2769,6 +3812,9 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
 
   const referenceImageUri = String(rawReferenceImageUri || '').trim();
   const referenceImageMimeType = String(rawReferenceImageMimeType || '').trim();
+  let effectiveReferenceImageUri = referenceImageUri;
+  let effectiveReferenceImageMimeType = referenceImageMimeType;
+  const normalizedResolution = normalizeResolution(resolution || '1080p');
   const requestedAgentMode = normalizeAgentMode(rawAgentMode);
   const hasExplicitAgentModePreference =
     rawAgentMode !== undefined &&
@@ -2790,19 +3836,25 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
   const projectId = process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT;
   const location = process.env.GCP_LOCATION || 'us-central1';
   const requestedVeoModel = String(model || '').trim();
-  const allowedVeoModels = new Set(['veo-3.1-fast-generate-001', 'veo-3.1-generate-001']);
-  const configuredDefaultVeoModel = String(process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-generate-001').trim();
+  const allowedVeoModels = new Set([
+    'veo-3.1-generate-preview',
+    'veo-3.1-fast-generate-preview',
+    'veo-3.1-generate-001',
+    'veo-3.1-fast-generate-001',
+  ]);
+  const configuredDefaultVeoModel = String(process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-generate-preview').trim();
   const defaultVeoModel = allowedVeoModels.has(configuredDefaultVeoModel)
     ? configuredDefaultVeoModel
-    : 'veo-3.1-generate-001';
+    : 'veo-3.1-generate-preview';
   const requestedOrDefaultModel = allowedVeoModels.has(requestedVeoModel) ? requestedVeoModel : defaultVeoModel;
   const shouldForceQualityModel = shouldPrioritizeStudioAudioModel({
     prompt,
     userResponse,
     refinedPrompt,
   });
-  const veoModelId = shouldForceQualityModel ? 'veo-3.1-generate-001' : requestedOrDefaultModel;
-  const modelAutoUpgradedForAudio = shouldForceQualityModel && requestedOrDefaultModel !== 'veo-3.1-generate-001';
+  const veoModelId = shouldForceQualityModel ? 'veo-3.1-generate-preview' : requestedOrDefaultModel;
+  const modelAutoUpgradedForAudio =
+    shouldForceQualityModel && requestedOrDefaultModel !== 'veo-3.1-generate-preview';
   const outputStorageUri = process.env.VERTEX_OUTPUT_GCS_URI;
 
   if (!projectId) {
@@ -2818,10 +3870,17 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
   let effectiveAgentMode = requestedAgentMode;
   let effectiveCompetitorSearch = false;
   let effectiveCompetitorQuery = requestedCompetitorQuery;
+  let isDundasWorkflow = detectDundasFromText(prompt, userResponse, previousPlan);
+  let workflowProfile = isDundasWorkflow ? 'dundas_life' : 'standard';
+  let workflowContext = '';
+  let workflowCollectionItems = [];
+  let autoReferenceFrameConsent = false;
+  let memoryRows = [];
+  let memoryContext = '';
   const estimatedCredits = estimateGenerationCredits({
     durationSeconds,
     model: veoModelId,
-    resolution,
+    resolution: normalizedResolution,
     ratio,
   });
 
@@ -2831,10 +3890,16 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       const user = await getUserByClerkId({ clerkUserId: userId });
       userEmail = String(user?.email || '').trim().toLowerCase();
       professionalEmail = isProfessionalEmail(userEmail);
+      const dundasEmail = isDundasLifeEmail(userEmail);
+      isDundasWorkflow = isDundasWorkflow || dundasEmail;
+      workflowProfile = isDundasWorkflow ? 'dundas_life' : workflowProfile;
       const defaultAgentMode = resolveEffectiveAgentMode({
         email: userEmail,
       });
       effectiveAgentMode = hasExplicitAgentModePreference ? requestedAgentMode : defaultAgentMode;
+      if (isDundasWorkflow) {
+        effectiveAgentMode = 'pro';
+      }
       if (effectiveAgentMode === 'pro') {
         if (requestedCompetitorQuery) {
           effectiveCompetitorSearch = true;
@@ -2846,6 +3911,9 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       } else {
         effectiveCompetitorSearch = false;
       }
+      if (isDundasWorkflow) {
+        effectiveCompetitorSearch = true;
+      }
       if (!effectiveCompetitorSearch) {
         effectiveCompetitorQuery = '';
       }
@@ -2853,6 +3921,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       effectiveAgentMode = 'quick';
       effectiveCompetitorSearch = false;
       effectiveCompetitorQuery = '';
+      workflowProfile = isDundasWorkflow ? 'dundas_life' : workflowProfile;
     }
 
     const shouldEnforceUsageLimit =
@@ -2890,6 +3959,119 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       }
     }
 
+    memoryRows = await getRecentAgentMemory({
+      clerkUserId: userId || 'unknown',
+      conversationId,
+      limit: 12,
+    });
+    memoryContext = memoryRows
+      .map((row) => `[${row.role}] ${String(row.content || '').slice(0, 280)}`)
+      .join('\n')
+      .slice(0, 3000);
+    if (!isDundasWorkflow && detectDundasFromText(prompt, userResponse, previousPlan, memoryContext)) {
+      isDundasWorkflow = true;
+      workflowProfile = 'dundas_life';
+      effectiveAgentMode = 'pro';
+      effectiveCompetitorSearch = true;
+    }
+
+    if (isDundasWorkflow) {
+      const bucketName = parseBucketFromOutputUri();
+      workflowCollectionItems = await collectDundasVisualReferences({
+        prompt,
+        userResponse,
+        previousPlan,
+        userId,
+        bucketName,
+        apiBaseUrl: buildApiBaseUrl(req),
+      });
+      const collectionLines = workflowCollectionItems
+        .map((item, index) => `${index + 1}. ${item.title} (${item.domain})`)
+        .join('\n');
+      workflowContext = [
+        'Dundas workflow detected.',
+        'Visual target: realistic person POV in natural background.',
+        collectionLines ? `Collected web references:\n${collectionLines}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const shouldAutoGenerateDundasFirstFrame =
+        Boolean(userId) &&
+        !previewOnly &&
+        !effectiveReferenceImageUri &&
+        (Boolean(String(userResponse || '').trim()) || Boolean(String(refinedPrompt || '').trim()));
+      if (shouldAutoGenerateDundasFirstFrame) {
+        if (bucketName) {
+          try {
+            const dundasFirstFramePrompt = buildDundasFirstFramePrompt({
+              prompt,
+              userResponse,
+              previousPlan,
+              collectionItems: workflowCollectionItems,
+            });
+            const generatedFirstFrame = await generateFirstFrameImage({
+              prompt: dundasFirstFramePrompt,
+              userResponse,
+              previousPlan,
+              ratio: normalizeFirstFrameAspectRatio(ratio || '16:9'),
+              templateVariant: '',
+              projectId,
+              location,
+            });
+            const persistedFirstFrame = await persistGeneratedFirstFrame({
+              userId,
+              generated: generatedFirstFrame,
+              bucketName,
+            });
+            if (persistedFirstFrame?.gcsUri) {
+              effectiveReferenceImageUri = persistedFirstFrame.gcsUri;
+              effectiveReferenceImageMimeType = String(persistedFirstFrame.mimeType || 'image/png').trim();
+              autoReferenceFrameConsent = true;
+              const generatedPreviewUrl = String(
+                persistedFirstFrame.compressedPreviewUrl ||
+                persistedFirstFrame.previewCdnUrl ||
+                persistedFirstFrame.previewUrl ||
+                ''
+              ).trim();
+              const generatedReferenceCard = {
+                rank: 1,
+                title: 'Generated Dundas first-frame concept',
+                url: String(persistedFirstFrame.sourceGcsUri || '').trim(),
+                domain: 'nano-banana',
+                reason: 'Auto-generated candidate aligned to Dundas visual workflow.',
+                style_tags: ['generated', 'realistic', 'person_pov', 'natural_background'],
+                previewImageUrl: generatedPreviewUrl,
+                imageGcsUri: String(persistedFirstFrame.gcsUri || '').trim(),
+                imageMimeType: String(persistedFirstFrame.mimeType || 'image/png').trim(),
+                imageSource: 'generated_first_frame',
+              };
+              workflowCollectionItems = [generatedReferenceCard]
+                .concat(
+                  (Array.isArray(workflowCollectionItems) ? workflowCollectionItems : [])
+                    .slice(0, Math.max(0, DUNDAS_MAX_REFERENCE_RESULTS - 1))
+                )
+                .map((item, index) => ({
+                  ...item,
+                  rank: index + 1,
+                }));
+              workflowContext = [
+                workflowContext,
+                `Auto-generated Dundas first frame with ${persistedFirstFrame.modelId || 'Nano Banana model'}.`,
+              ]
+                .filter(Boolean)
+                .join('\n');
+            }
+          } catch (error) {
+            console.warn(
+              'Dundas first-frame pre-generation skipped:',
+              error instanceof Error ? error.message : String(error)
+            );
+          }
+        }
+      }
+    }
+
     // Create Request Record (Only on first turn or video generation?)
     // If it's a clarification turn, maybe we don't need a DB record yet? Or track "planning"?
     // For now, let's track everything as a generate request.
@@ -2902,11 +4084,11 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         model: veoModelId,
         ratio,
         durationSeconds,
-        resolution,
+        resolution: normalizedResolution,
         creditsCost: estimatedCredits,
         promptEnhancement: Boolean(promptEnhancement),
         watermark: Boolean(watermark),
-        referenceImageUri,
+        referenceImageUri: effectiveReferenceImageUri,
         // TODO: Add 'status' column update for 'planning', 'clarifying'
       });
     }
@@ -2914,15 +4096,6 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
     // Invoke Genkit Agent
     // We import the flow dynamically or use runFlow
     const { generateVideoFlow } = await import('./agent.js');
-    const memoryRows = await getRecentAgentMemory({
-      clerkUserId: userId || 'unknown',
-      conversationId,
-      limit: 12,
-    });
-    const memoryContext = memoryRows
-      .map((row) => `[${row.role}] ${String(row.content || '').slice(0, 280)}`)
-      .join('\n')
-      .slice(0, 3000);
     const topRatedPatterns = await getTopRatedGeneratePatterns({
       clerkUserId: userId || 'unknown',
       limit: 10,
@@ -2951,7 +4124,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       model: veoModelId,
       ratio,
       durationSeconds,
-      resolution,
+      resolution: normalizedResolution,
       promptEnhancement,
       watermark,
       skillContext: combinedSkillContext,
@@ -2960,8 +4133,12 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
       competitorSearch: effectiveCompetitorSearch,
       competitorQuery: effectiveCompetitorQuery,
       voiceStyle,
-      referenceImageUri,
-      referenceImageMimeType,
+      referenceImageUri: effectiveReferenceImageUri,
+      referenceImageMimeType: effectiveReferenceImageMimeType,
+      workflowProfile,
+      workflowContext,
+      workflowCollectionItems,
+      autoReferenceFrameConsent,
       outputStorageUri,
       projectId,
       location,
@@ -3006,6 +4183,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         voiceStyle: result?.metadata?.voice_style || 'studio',
         agentMode: result?.metadata?.agent_mode || effectiveAgentMode,
         isProfessionalEmail: professionalEmail,
+        workflowProfile,
         buildProcess: Array.isArray(result?.metadata?.build_process) ? result.metadata.build_process : [],
         collectionItems: Array.isArray(result?.metadata?.collection_items) ? result.metadata.collection_items : [],
         model: veoModelId,
@@ -3071,6 +4249,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         chips: Array.isArray(result?.metadata?.chips) ? result.metadata.chips : [],
         agentMode: result?.metadata?.agent_mode || effectiveAgentMode,
         isProfessionalEmail: professionalEmail,
+        workflowProfile,
         requestId,
       });
       return;
@@ -3088,6 +4267,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         voiceStyle: result?.metadata?.voice_style || 'studio',
         agentMode: result?.metadata?.agent_mode || effectiveAgentMode,
         isProfessionalEmail: professionalEmail,
+        workflowProfile,
         collectionItems: Array.isArray(result?.metadata?.collection_items) ? result.metadata.collection_items : [],
         model: veoModelId,
         modelAutoUpgradedForAudio,
@@ -3197,6 +4377,7 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
           voiceStyle: result?.metadata?.voice_style || 'studio',
           agentMode: result?.metadata?.agent_mode || effectiveAgentMode,
           isProfessionalEmail: professionalEmail,
+          workflowProfile,
           model: veoModelId,
           modelAutoUpgradedForAudio,
         });

@@ -195,7 +195,40 @@ export const uploadReferenceImage = async ({ dataUrl, fileName, mimeType, getTok
     return response.json();
 };
 
-export const generateFirstFrame = async ({ prompt, userResponse, previousPlan, ratio, templateVariant, getToken }) => {
+export const importReferenceImageFromUrl = async ({ imageUrl, sourceUrl, title, getToken }) => {
+    const apiBase = import.meta.env.VITE_API_BASE_URL || '';
+    const token = await getAuthTokenWithRetry(getToken);
+    if (!token) {
+        throw new Error('Unauthorized: missing auth token. Please sign in again.');
+    }
+    const response = await fetch(`${apiBase}/api/import-reference-image`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+            imageUrl: String(imageUrl || '').trim(),
+            sourceUrl: String(sourceUrl || '').trim(),
+            title: String(title || '').trim(),
+        }),
+    });
+    if (!response.ok) {
+        throw await parseApiError(response, 'Failed to import reference image');
+    }
+    return response.json();
+};
+
+export const generateFirstFrame = async ({
+    prompt,
+    userResponse,
+    previousPlan,
+    ratio,
+    templateVariant,
+    referenceImageUri,
+    referenceImageMimeType,
+    getToken,
+}) => {
     const apiBase = import.meta.env.VITE_API_BASE_URL || '';
     const token = await getAuthTokenWithRetry(getToken);
     if (!token) {
@@ -213,6 +246,8 @@ export const generateFirstFrame = async ({ prompt, userResponse, previousPlan, r
             previousPlan,
             ratio,
             templateVariant,
+            referenceImageUri: String(referenceImageUri || '').trim(),
+            referenceImageMimeType: String(referenceImageMimeType || '').trim(),
         }),
     });
     if (!response.ok) {

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import Canvas from './Canvas';
 import BottomBar from './BottomBar';
 import SidebarLeft from './SidebarLeft';
-import { generateVideo, fetchHistory, bootstrapUser, fetchSkills, createShare, uploadReferenceImage, generateFirstFrame, rateVideo, fetchSubscriptionStatus, stitchVideos } from '../services/api';
+import { generateVideo, fetchHistory, bootstrapUser, fetchSkills, createShare, uploadReferenceImage, importReferenceImageFromUrl, generateFirstFrame, rateVideo, fetchSubscriptionStatus, stitchVideos } from '../services/api';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth, useClerk, UserButton } from '@clerk/clerk-react';
 import { estimateGenerationCredits } from '../utils/credits';
@@ -106,7 +106,7 @@ function Studio() {
 
     // Hoisted Settings State
     const [prompt, setPrompt] = useState('');
-    const [model, setModel] = useState('veo-3.1-generate-001');
+    const [model, setModel] = useState('veo-3.1-generate-preview');
     const [ratio, setRatio] = useState('16:9');
     const [duration, setDuration] = useState('4s');
     const [resolution, setResolution] = useState('1080p');
@@ -284,6 +284,16 @@ function Studio() {
         };
     };
 
+    const resolveCollectionPreviewImageUrl = (item = {}) =>
+        [
+            item?.previewImageUrl,
+            item?.imageUrl,
+            item?.previewUrl,
+            item?.serverPreviewUrl,
+        ]
+            .map((value) => String(value || '').trim())
+            .find(Boolean) || '';
+
     const applyFirstFrameCandidate = (variant = '') => {
         const normalized = normalizeFirstFrameVariant(variant);
         if (!normalized) return null;
@@ -370,27 +380,33 @@ function Studio() {
         return sections.join('\n\n') || String(content || '').trim();
     };
 
-    const buildAgentPlanMessage = (result = {}) => ({
-        id: Date.now() + Math.random(),
-        type: 'agent_plan',
-        text: composeAgentPlanText({
-            plan: result.plan,
-            buildProcess: result.buildProcess,
-            collectionItems: result.collectionItems,
-            question: result.question,
-            questionItems: result.questionItems,
-            researchNote: result.researchNote,
-            content: result.content,
-        }),
-        thinkingLine: result.thinking || '',
-        useCase: result.useCase || '',
-        intentFamily: result.intentFamily || '',
-        buildProcess: Array.isArray(result.buildProcess) ? result.buildProcess : [],
-        collectionItems: Array.isArray(result.collectionItems) ? result.collectionItems : [],
-        missingFields: Array.isArray(result.missingFields) ? result.missingFields : [],
-        grounding: result?.grounding || null,
-        timestamp: toTimestamp(),
-    });
+    const buildAgentPlanMessage = (result = {}) => {
+        const workflowProfile = String(result.workflowProfile || '').trim().toLowerCase();
+        const isDundasWorkflow = workflowProfile === 'dundas_life';
+        const collectionItems = Array.isArray(result.collectionItems) ? result.collectionItems : [];
+        return {
+            id: Date.now() + Math.random(),
+            type: 'agent_plan',
+            text: composeAgentPlanText({
+                plan: result.plan,
+                buildProcess: result.buildProcess,
+                collectionItems,
+                question: result.question,
+                questionItems: result.questionItems,
+                researchNote: result.researchNote,
+                content: result.content,
+            }),
+            thinkingLine: result.thinking || '',
+            useCase: result.useCase || '',
+            intentFamily: result.intentFamily || '',
+            workflowProfile,
+            buildProcess: isDundasWorkflow ? [] : (Array.isArray(result.buildProcess) ? result.buildProcess : []),
+            collectionItems: isDundasWorkflow ? collectionItems.slice(0, 3) : collectionItems,
+            missingFields: Array.isArray(result.missingFields) ? result.missingFields : [],
+            grounding: result?.grounding || null,
+            timestamp: toTimestamp(),
+        };
+    };
 
     const refreshSubscriptionUsage = async () => {
         try {
@@ -1624,6 +1640,243 @@ function Studio() {
         setFirstFrameCandidates([]);
     };
 
+    const resolveCollectionReferenceAsset = async ({
+        collectionItem = {},
+        sourceTitle = '',
+        sourceUrl = '',
+        previewImageUrl = '',
+        fallbackMimeType = 'image/jpeg',
+    } = {}) => {
+        const imageGcsUri = String(collectionItem?.imageGcsUri || collectionItem?.gcsUri || '').trim();
+        if (imageGcsUri) {
+            return {
+                gcsUri: imageGcsUri,
+                previewUrl: previewImageUrl,
+                serverPreviewUrl: previewImageUrl,
+                mimeType: fallbackMimeType,
+                modelId: String(collectionItem?.imageSource || '').trim(),
+                templateVariant: normalizeFirstFrameVariant(collectionItem?.templateVariant || ''),
+            };
+        }
+        const imported = await importReferenceImageFromUrl({
+            imageUrl: previewImageUrl,
+            sourceUrl,
+            title: sourceTitle,
+            getToken,
+        });
+        const importedPreviewUrl =
+            imported?.previewCdnUrl ||
+            imported?.compressedPreviewUrl ||
+            imported?.previewUrl ||
+            previewImageUrl;
+        return {
+            gcsUri: String(imported?.gcsUri || '').trim(),
+            previewUrl: importedPreviewUrl,
+            serverPreviewUrl: String(imported?.previewUrl || '').trim(),
+            mimeType: String(imported?.mimeType || fallbackMimeType).trim(),
+            modelId: String(imported?.modelId || collectionItem?.imageSource || 'web-reference-import').trim(),
+            templateVariant: normalizeFirstFrameVariant(imported?.templateVariant || collectionItem?.templateVariant || ''),
+        };
+    };
+
+    const handleSelectCollectionImage = async ({ item = {}, action = 'use' } = {}) => {
+        const actionMode = String(action || 'use').trim().toLowerCase() === 'generate_similar'
+            ? 'generate_similar'
+            : 'use';
+        const collectionItem = item && typeof item === 'object' ? item : {};
+        const sourceTitle = String(collectionItem?.title || 'Selected reference').trim();
+        const sourceUrl = String(collectionItem?.url || '').trim();
+        const previewImageUrl = resolveCollectionPreviewImageUrl(collectionItem);
+        const fallbackMimeType = String(collectionItem?.imageMimeType || collectionItem?.mimeType || 'image/jpeg').trim() || 'image/jpeg';
+        const hasInlineGcsImage = Boolean(String(collectionItem?.imageGcsUri || collectionItem?.gcsUri || '').trim());
+        if (!hasInlineGcsImage && !previewImageUrl) {
+            setShareStatus('No preview image is available for this reference.');
+            setTimeout(() => setShareStatus(''), 2800);
+            return;
+        }
+
+        let generationMessageId = '';
+        try {
+            setIsUploadingImage(true);
+            const resolvedReference = await resolveCollectionReferenceAsset({
+                collectionItem,
+                sourceTitle,
+                sourceUrl,
+                previewImageUrl,
+                fallbackMimeType,
+            });
+            if (!resolvedReference?.gcsUri) {
+                throw new Error('Unable to import this reference image.');
+            }
+            if (actionMode === 'generate_similar') {
+                const selectedReferencePreview = String(resolvedReference.previewUrl || previewImageUrl).trim();
+                const now = Date.now();
+                const selectedMessageId = `${now}-ref-${Math.random()}`;
+                generationMessageId = `${now + 1}-nano-${Math.random()}`;
+                setChats((prev) => prev.map((chat) => {
+                    if (chat.id !== currentChatId) return chat;
+                    return {
+                        ...chat,
+                        messages: [
+                            ...chat.messages,
+                            {
+                                id: selectedMessageId,
+                                type: 'video',
+                                prompt: `Reference image: ${sourceTitle}`,
+                                isGenerating: false,
+                                imageUrl: selectedReferencePreview || null,
+                                ratio,
+                                generationTimeline: [
+                                    createGenerationState('Reference image selected.', 'success'),
+                                ],
+                                timestamp: toTimestamp(),
+                            },
+                            {
+                                id: generationMessageId,
+                                type: 'video',
+                                prompt: 'Nano Banana similar image',
+                                isGenerating: true,
+                                statusText: 'Calling Nano Banana...',
+                                imageUrl: null,
+                                ratio,
+                                generationTimeline: [
+                                    createGenerationState('Calling Nano Banana with your reference image.', 'running'),
+                                ],
+                                timestamp: toTimestamp(),
+                            },
+                        ],
+                    };
+                }));
+                appendAgentAnswerEvent({
+                    thinkingLine: 'Nano Banana call started.',
+                    text: 'Generating a similar image now.',
+                });
+                const basePrompt = String(activePlan?.originalPrompt || prompt || sourceTitle || '').trim()
+                    || 'Photorealistic person in a natural lifestyle background.';
+                const generated = await generateFirstFrame({
+                    prompt: basePrompt,
+                    userResponse: [
+                        `Reference source: ${sourceTitle}.`,
+                        'Create one photorealistic image with a similar camera angle and natural background.',
+                        'Single realistic person only with candid lifestyle styling.',
+                        'No text, logos, subtitles, signs, labels, watermark, collage, or overlays.',
+                    ].join('\n'),
+                    previousPlan: String(activePlan?.content || '').trim() || 'Use attached reference image as visual grounding.',
+                    ratio,
+                    templateVariant: 'A',
+                    referenceImageUri: resolvedReference.gcsUri,
+                    referenceImageMimeType: resolvedReference.mimeType || 'image/jpeg',
+                    getToken,
+                });
+                const generatedCandidate = mapFirstFrameToCandidate(generated, 'A');
+                const generatedPreview = String(
+                    generatedCandidate.previewUrl ||
+                    generated?.previewCdnUrl ||
+                    generated?.compressedPreviewUrl ||
+                    generated?.previewUrl ||
+                    selectedReferencePreview
+                ).trim();
+                const generatedReference = {
+                    gcsUri: String(generatedCandidate.gcsUri || generated?.gcsUri || '').trim(),
+                    previewUrl: generatedPreview,
+                    serverPreviewUrl: String(generatedCandidate.serverPreviewUrl || generated?.previewUrl || '').trim(),
+                    mimeType: String(generatedCandidate.mimeType || generated?.mimeType || 'image/png').trim(),
+                    source: 'first_frame',
+                    modelId: String(generatedCandidate.modelId || generated?.modelId || 'nano-banana').trim(),
+                    templateVariant: normalizeFirstFrameVariant(generatedCandidate.templateVariant || generated?.templateVariant || 'A'),
+                };
+                if (!generatedReference.gcsUri) {
+                    throw new Error('Nano Banana returned no reference image URI.');
+                }
+                setReferenceImage({
+                    ...generatedReference,
+                });
+                setFirstFrameApproval(null);
+                setFirstFrameCandidates([]);
+                setChats((prev) => prev.map((chat) => {
+                    if (chat.id !== currentChatId) return chat;
+                    return {
+                        ...chat,
+                        messages: chat.messages.map((message) => (
+                            String(message.id) === String(generationMessageId)
+                                ? {
+                                    ...message,
+                                    isGenerating: false,
+                                    statusText: '',
+                                    imageUrl: generatedPreview || message.imageUrl || null,
+                                    generationTimeline: [
+                                        ...(Array.isArray(message.generationTimeline) ? message.generationTimeline : []),
+                                        createGenerationState(
+                                            `Nano Banana output ready (${generatedReference.modelId || 'model'}).`,
+                                            'success'
+                                        ),
+                                    ],
+                                }
+                                : message
+                        )),
+                    };
+                }));
+                appendAgentAnswerEvent({
+                    thinkingLine: 'Nano Banana output ready.',
+                    text: `Generated a similar image from "${sourceTitle}" and set it as your active reference frame.`,
+                });
+                setShareStatus(`Generated similar image: ${sourceTitle}`);
+                setTimeout(() => setShareStatus(''), 2800);
+                return;
+            }
+
+            setReferenceImage({
+                gcsUri: resolvedReference.gcsUri,
+                previewUrl: resolvedReference.previewUrl,
+                serverPreviewUrl: resolvedReference.serverPreviewUrl,
+                mimeType: resolvedReference.mimeType,
+                source: 'collection',
+                modelId: resolvedReference.modelId,
+                templateVariant: resolvedReference.templateVariant,
+            });
+            setFirstFrameApproval(null);
+            setFirstFrameCandidates([]);
+            appendAgentAnswerEvent({
+                thinkingLine: 'Reference image selected.',
+                text: `Using "${sourceTitle}" as the first-frame reference.`,
+            });
+            setShareStatus(`Selected: ${sourceTitle}`);
+            setTimeout(() => setShareStatus(''), 2800);
+        } catch (error) {
+            if (generationMessageId) {
+                setChats((prev) => prev.map((chat) => {
+                    if (chat.id !== currentChatId) return chat;
+                    return {
+                        ...chat,
+                        messages: chat.messages.map((message) => (
+                            String(message.id) === String(generationMessageId)
+                                ? {
+                                    ...message,
+                                    isGenerating: false,
+                                    error: error?.message || 'Failed to generate similar image.',
+                                    errorDetails: {
+                                        category: inferErrorCategory(error),
+                                        statusCode: error?.statusCode || null,
+                                        retryable: Boolean(error?.retryable),
+                                    },
+                                    generationTimeline: [
+                                        ...(Array.isArray(message.generationTimeline) ? message.generationTimeline : []),
+                                        createGenerationState('Nano Banana generation failed.', 'error'),
+                                    ],
+                                }
+                                : message
+                        )),
+                    };
+                }));
+            }
+            console.error('Reference selection failed:', error);
+            setShareStatus(error?.message || 'Failed to select this reference image.');
+            setTimeout(() => setShareStatus(''), 3200);
+        } finally {
+            setIsUploadingImage(false);
+        }
+    };
+
     const handleRateVideo = async ({ requestId, rating }) => {
         if (!requestId) return;
         try {
@@ -2298,6 +2551,7 @@ function Studio() {
                         onVideoAction={handleVideoAction}
                         onCreateVariant={handleCreateVariant}
                         onRegenerateShot={handleRegenerateShot}
+                        onSelectCollectionImage={handleSelectCollectionImage}
                     />
                 </div>
                 {activePlan && quickChips.length > 0 && (

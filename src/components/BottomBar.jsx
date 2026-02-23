@@ -29,8 +29,10 @@ const BottomBar = ({
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
     const timeoutRef = React.useRef(null);
     const modelOptions = [
-        { value: 'veo-3.1-fast-generate-001', label: 'Veo 3.1 Fast' },
+        { value: 'veo-3.1-generate-preview', label: 'Veo 3.1 Preview Quality' },
+        { value: 'veo-3.1-fast-generate-preview', label: 'Veo 3.1 Preview Fast' },
         { value: 'veo-3.1-generate-001', label: 'Veo 3.1 Quality' },
+        { value: 'veo-3.1-fast-generate-001', label: 'Veo 3.1 Fast' },
     ];
     const selectedModel = modelOptions.find((item) => item.value === model) || modelOptions[0];
     const selectedIntentLabel = getIntentModeLabel(intentHint);
@@ -235,7 +237,7 @@ const BottomBar = ({
                                             <div>
                                                 <label className="text-xs text-gray-500 block mb-1 uppercase tracking-wide">Resolution</label>
                                                 <div className="flex gap-2 text-xs">
-                                                    {['720p', '1080p'].map((res) => (
+                                                    {['720p', '1080p', '4k'].map((res) => (
                                                         <button
                                                             key={res}
                                                             onClick={() => setResolution(res)}

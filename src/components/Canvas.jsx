@@ -387,6 +387,15 @@ const Canvas = ({
                                                                                     Generate similar (Nano Banana)
                                                                                 </button>
                                                                             )}
+                                                                            {canGenerateSimilar && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => onSelectCollectionImage({ item, message: msg, action: 'generate_similar_custom_prompt' })}
+                                                                                    className="rounded-full border border-indigo-300/40 bg-indigo-900/25 px-2.5 py-1 text-[11px] text-indigo-100 hover:bg-indigo-800/35"
+                                                                                >
+                                                                                    Adjust prompt + regenerate
+                                                                                </button>
+                                                                            )}
                                                                             {item?.url && (
                                                                                 <a
                                                                                     href={item.url}

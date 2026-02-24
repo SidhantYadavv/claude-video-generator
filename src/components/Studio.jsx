@@ -1568,6 +1568,23 @@ function Studio() {
 
     const handleQuickReply = (chipValue) => {
         if (isGenerating) return;
+        const buildActiveReferenceCollectionItem = () => {
+            const activeReferenceGcsUri = String(referenceImage?.gcsUri || '').trim();
+            const activeReferencePreview = String(
+                referenceImage?.previewUrl ||
+                referenceImage?.serverPreviewUrl ||
+                ''
+            ).trim();
+            if (!activeReferenceGcsUri && !activeReferencePreview) return null;
+            return {
+                title: 'Active reference image',
+                url: activeReferenceGcsUri || activeReferencePreview,
+                imageGcsUri: activeReferenceGcsUri,
+                previewImageUrl: activeReferencePreview,
+                imageMimeType: String(referenceImage?.mimeType || 'image/jpeg').trim(),
+                imageSource: String(referenceImage?.source || 'active_reference').trim(),
+            };
+        };
         if (chipValue === 'Just generate') {
             onGenerate('Just generate using your best judgment based on our discussion.');
             return;
@@ -1600,7 +1617,22 @@ function Studio() {
             return;
         }
         if (chipValue === 'Generate another similar image' || chipValue === 'Recreate similar image') {
+            const activeItem = buildActiveReferenceCollectionItem();
+            if (activeItem) {
+                handleSelectCollectionImage({ item: activeItem, action: 'generate_similar' });
+                return;
+            }
             onGenerate('Regenerate first frame with Nano Banana so I can compare.');
+            return;
+        }
+        if (chipValue === 'Adjust Nano Banana prompt') {
+            const activeItem = buildActiveReferenceCollectionItem();
+            if (!activeItem) {
+                setShareStatus('Select a reference image first, then adjust Nano Banana prompt.');
+                setTimeout(() => setShareStatus(''), 2800);
+                return;
+            }
+            handleSelectCollectionImage({ item: activeItem, action: 'generate_similar_custom_prompt' });
             return;
         }
         if (chipValue === 'Skip first frame') {
@@ -1778,8 +1810,9 @@ function Studio() {
     };
 
     const handleSelectCollectionImage = async ({ item = {}, action = 'use' } = {}) => {
-        const actionMode = String(action || 'use').trim().toLowerCase() === 'generate_similar'
-            ? 'generate_similar'
+        const normalizedAction = String(action || 'use').trim().toLowerCase();
+        const actionMode = normalizedAction === 'generate_similar' || normalizedAction === 'generate_similar_custom_prompt'
+            ? normalizedAction
             : 'use';
         const collectionItem = item && typeof item === 'object' ? item : {};
         const sourceTitle = String(collectionItem?.title || 'Selected reference').trim();
@@ -1791,6 +1824,15 @@ function Studio() {
             setShareStatus('No preview image is available for this reference.');
             setTimeout(() => setShareStatus(''), 2800);
             return;
+        }
+        let customNanoPrompt = '';
+        if (actionMode === 'generate_similar_custom_prompt') {
+            const customPromptDraft = window.prompt(
+                'Adjust Nano Banana prompt for this regeneration (optional). Leave blank to use the default style.',
+                'Keep one person with similar framing and natural light, but change expression and head angle slightly.'
+            );
+            if (customPromptDraft === null) return;
+            customNanoPrompt = String(customPromptDraft || '').trim();
         }
 
         let generationMessageId = '';
@@ -1832,13 +1874,20 @@ function Studio() {
                             {
                                 id: generationMessageId,
                                 type: 'video',
-                                prompt: 'Nano Banana similar image',
+                                prompt: actionMode === 'generate_similar_custom_prompt'
+                                    ? 'Nano Banana similar image (custom prompt)'
+                                    : 'Nano Banana similar image',
                                 isGenerating: true,
                                 statusText: 'Calling Nano Banana...',
                                 imageUrl: null,
                                 ratio,
                                 generationTimeline: [
-                                    createGenerationState('Calling Nano Banana with your reference image.', 'running'),
+                                    createGenerationState(
+                                        actionMode === 'generate_similar_custom_prompt'
+                                            ? 'Calling Nano Banana with your reference image and custom prompt.'
+                                            : 'Calling Nano Banana with your reference image.',
+                                        'running'
+                                    ),
                                 ],
                                 timestamp: toTimestamp(),
                             },
@@ -1847,7 +1896,9 @@ function Studio() {
                 }));
                 appendAgentAnswerEvent({
                     thinkingLine: 'Nano Banana call started.',
-                    text: 'Generating a similar image now.',
+                    text: actionMode === 'generate_similar_custom_prompt'
+                        ? 'Generating a similar image using your custom Nano Banana prompt.'
+                        : 'Generating a similar image now.',
                 });
                 const basePrompt = [
                     'Create a highly similar but slightly different variation of the attached reference image.',
@@ -1855,6 +1906,7 @@ function Studio() {
                     'Keep similar framing, camera distance, background category, and natural lighting as the reference.',
                     'Introduce subtle differences in expression, head angle, or hand position.',
                     'Do not add extra people and do not change scene type.',
+                    customNanoPrompt ? `Additional user guidance: ${customNanoPrompt}` : '',
                 ].join('\n');
                 const generated = await generateFirstFrame({
                     prompt: basePrompt,
@@ -1865,6 +1917,7 @@ function Studio() {
                         'Preserve selfie/front-camera feel, upper-body framing, and direct eye-contact orientation.',
                         'No side-profile, no crowd, no two-person scene, no meeting scene.',
                         'No text, logos, subtitles, signs, labels, watermark, collage, or overlays.',
+                        customNanoPrompt ? `User adjustments for this regeneration: ${customNanoPrompt}` : '',
                     ].join('\n'),
                     previousPlan: String(activePlan?.content || '').trim() || 'Use attached reference image as visual grounding.',
                     ratio,
@@ -1927,6 +1980,7 @@ function Studio() {
                     text: `Generated a similar image from "${sourceTitle}" and set it as your active reference frame.`,
                     quickReplies: [
                         'Generate another similar image',
+                        'Adjust Nano Banana prompt',
                         'Use this first frame',
                         'Skip first frame',
                     ],

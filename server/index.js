@@ -2194,6 +2194,7 @@ const normalizeImageModelCandidates = () => {
       configured.concat([
         'imagen-3.0-fast-generate-001',
         'imagen-3.0-generate-001',
+        'imagen-4.0-generate-001',
         'imagen-4.0-fast-generate-001',
       ])
     ),
@@ -2513,6 +2514,15 @@ const shouldTryNextFirstFrameModel = ({ statusCode = 0, errorText = '' } = {}) =
   );
 };
 
+const firstFrameModelRetryAttemptsRaw = Number(process.env.FIRST_FRAME_MODEL_RETRY_ATTEMPTS || 2);
+const FIRST_FRAME_MODEL_RETRY_ATTEMPTS = Number.isFinite(firstFrameModelRetryAttemptsRaw)
+  ? Math.max(1, Math.min(5, Math.floor(firstFrameModelRetryAttemptsRaw)))
+  : 2;
+const firstFrameModelRetryBaseDelayMsRaw = Number(process.env.FIRST_FRAME_MODEL_RETRY_BASE_DELAY_MS || 600);
+const FIRST_FRAME_MODEL_RETRY_BASE_DELAY_MS = Number.isFinite(firstFrameModelRetryBaseDelayMsRaw)
+  ? Math.max(200, Math.min(5000, Math.floor(firstFrameModelRetryBaseDelayMsRaw)))
+  : 600;
+
 const generateFirstFrameImage = async ({
   prompt = '',
   userResponse = '',
@@ -2568,6 +2578,7 @@ const generateFirstFrameImage = async ({
     inferImageMimeTypeFromUrl(normalizedReferenceImageUri) ||
     'image/jpeg';
   let lastError = null;
+  let sawRetriableFailure = false;
 
   for (const modelId of modelCandidates) {
     try {
@@ -2601,11 +2612,49 @@ const generateFirstFrameImage = async ({
         });
         return response;
       };
+      const callModelWithRetries = async (includeReferenceImage, modeLabel) => {
+        let lastStatus = 0;
+        let lastErrorText = '';
+        for (let attempt = 1; attempt <= FIRST_FRAME_MODEL_RETRY_ATTEMPTS; attempt += 1) {
+          const response = await callModel(includeReferenceImage);
+          if (response.ok) {
+            return {
+              ok: true,
+              response,
+              statusCode: Number(response.status || 200),
+              errorText: '',
+            };
+          }
+          lastStatus = Number(response.status || 0);
+          lastErrorText = await response.text();
+          const canRetry =
+            attempt < FIRST_FRAME_MODEL_RETRY_ATTEMPTS &&
+            shouldTryNextFirstFrameModel({ statusCode: lastStatus, errorText: lastErrorText });
+          if (!canRetry) {
+            break;
+          }
+          const waitMs = FIRST_FRAME_MODEL_RETRY_BASE_DELAY_MS * attempt;
+          console.warn(
+            `[FirstFrame] ${modelId} ${modeLabel} failed (${lastStatus}); retrying in ${waitMs}ms (attempt ${attempt + 1}/${FIRST_FRAME_MODEL_RETRY_ATTEMPTS}).`
+          );
+          await sleepMs(waitMs);
+        }
+        return {
+          ok: false,
+          response: null,
+          statusCode: lastStatus,
+          errorText: lastErrorText,
+        };
+      };
 
-      let response = await callModel(Boolean(normalizedReferenceImageUri));
-      if (!response.ok) {
-        let errorText = await response.text();
-        const initialError = `First-frame generation failed (${response.status}) [${modelId}]: ${errorText}`;
+      let callResult = await callModelWithRetries(
+        Boolean(normalizedReferenceImageUri),
+        Boolean(normalizedReferenceImageUri) ? 'with reference' : 'without reference'
+      );
+      if (!callResult.ok) {
+        let errorText = callResult.errorText;
+        let statusCode = callResult.statusCode;
+        const initialError = `First-frame generation failed (${statusCode}) [${modelId}]: ${errorText}`;
         if (isModelNotFoundErrorMessage(errorText)) {
           lastError = new Error(initialError);
           console.warn(`[FirstFrame] Model not found, trying next candidate: ${modelId}`);
@@ -2615,11 +2664,12 @@ const generateFirstFrameImage = async ({
           normalizedReferenceImageUri &&
           strictReference &&
           shouldRetryFirstFrameWithoutReference({
-            statusCode: response.status,
+            statusCode,
             errorText,
           })
         ) {
           lastError = new Error(initialError);
+          sawRetriableFailure = true;
           console.warn(`[FirstFrame] Reference validation issue; trying next model with reference: ${modelId}`);
           continue;
         }
@@ -2627,35 +2677,38 @@ const generateFirstFrameImage = async ({
           normalizedReferenceImageUri &&
           !strictReference &&
           shouldRetryFirstFrameWithoutReference({
-            statusCode: response.status,
+            statusCode,
             errorText,
           })
         ) {
-          response = await callModel(false);
-          if (!response.ok) {
-            errorText = await response.text();
-            const noRefError = `First-frame generation failed (${response.status}) [${modelId}] (without reference): ${errorText}`;
+          callResult = await callModelWithRetries(false, 'without reference');
+          if (!callResult.ok) {
+            errorText = callResult.errorText;
+            statusCode = callResult.statusCode;
+            const noRefError = `First-frame generation failed (${statusCode}) [${modelId}] (without reference): ${errorText}`;
             if (isModelNotFoundErrorMessage(errorText)) {
               lastError = new Error(noRefError);
               console.warn(`[FirstFrame] Model not found after no-reference retry, trying next candidate: ${modelId}`);
               continue;
             }
-            if (shouldTryNextFirstFrameModel({ statusCode: response.status, errorText })) {
+            if (shouldTryNextFirstFrameModel({ statusCode, errorText })) {
               lastError = new Error(noRefError);
+              sawRetriableFailure = true;
               console.warn(`[FirstFrame] Retriable model failure, trying next candidate: ${modelId}`);
               continue;
             }
             throw new Error(noRefError);
           }
-        } else if (shouldTryNextFirstFrameModel({ statusCode: response.status, errorText })) {
+        } else if (shouldTryNextFirstFrameModel({ statusCode, errorText })) {
           lastError = new Error(initialError);
+          sawRetriableFailure = true;
           console.warn(`[FirstFrame] Retriable model failure, trying next candidate: ${modelId}`);
           continue;
         } else {
           throw new Error(initialError);
         }
       }
-      const payload = await response.json();
+      const payload = await callResult.response.json();
       const prediction = findGeneratedImagePrediction(payload);
       if (!prediction) {
         const hints = collectFirstFrameFailureHints(payload);
@@ -2684,11 +2737,23 @@ const generateFirstFrameImage = async ({
         message.toLowerCase().includes('returned no image payload')
       ) {
         lastError = error;
+        sawRetriableFailure = true;
         console.warn(`[FirstFrame] Non-fatal model error, trying next candidate: ${modelId}`);
         continue;
       }
       throw error;
     }
+  }
+
+  if (strictReference && normalizedReferenceImageUri && sawRetriableFailure) {
+    console.warn('[FirstFrame] Falling back to provided reference image after retriable model failures.');
+    return {
+      gcsUri: normalizedReferenceImageUri,
+      mimeType: normalizedReferenceImageMimeType,
+      modelId: 'reference-fallback',
+      templateVariant: built.templateVariant,
+      promptTemplateVersion: 'v1',
+    };
   }
 
   throw new Error(

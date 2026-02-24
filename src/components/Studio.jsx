@@ -1831,16 +1831,17 @@ function Studio() {
                     text: 'Generating a similar image now.',
                 });
                 const basePrompt = [
-                    'Match the attached reference image as closely as possible.',
+                    'Create a highly similar but slightly different variation of the attached reference image.',
                     'Photorealistic single-person selfie-style portrait, upper body, face centered, looking at camera.',
-                    'Keep similar framing, camera distance, pose, background category, and natural lighting as the reference.',
+                    'Keep similar framing, camera distance, background category, and natural lighting as the reference.',
+                    'Introduce subtle differences in expression, head angle, or hand position.',
                     'Do not add extra people and do not change scene type.',
                 ].join('\n');
                 const generated = await generateFirstFrame({
                     prompt: basePrompt,
                     userResponse: [
                         `Reference source: ${sourceTitle}.`,
-                        'Create one photorealistic image that closely matches the reference composition and subject styling.',
+                        'Create one photorealistic image that closely matches the reference composition and subject styling but is not a duplicate.',
                         'Single realistic person only (exactly one person).',
                         'Preserve selfie/front-camera feel, upper-body framing, and direct eye-contact orientation.',
                         'No side-profile, no crowd, no two-person scene, no meeting scene.',

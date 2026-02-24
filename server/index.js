@@ -2532,6 +2532,7 @@ const generateFirstFrameImage = async ({
   referenceImageUri = '',
   referenceImageMimeType = '',
   strictReference = false,
+  allowRelaxedVariationFallback = true,
   projectId = '',
   location = 'us-central1',
 }) => {
@@ -2745,15 +2746,34 @@ const generateFirstFrameImage = async ({
     }
   }
 
-  if (strictReference && normalizedReferenceImageUri && sawRetriableFailure) {
-    console.warn('[FirstFrame] Falling back to provided reference image after retriable model failures.');
-    return {
-      gcsUri: normalizedReferenceImageUri,
-      mimeType: normalizedReferenceImageMimeType,
-      modelId: 'reference-fallback',
-      templateVariant: built.templateVariant,
-      promptTemplateVersion: 'v1',
-    };
+  if (strictReference && normalizedReferenceImageUri && sawRetriableFailure && allowRelaxedVariationFallback) {
+    const relaxedPrompt = [
+      String(prompt || '').trim(),
+      'Create a highly similar but not identical variation of the reference image.',
+      'Keep one person, similar framing and scene, but change expression/pose/angle slightly.',
+      'No duplicate copy of the original frame.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    try {
+      console.warn('[FirstFrame] Strict mode failed; attempting relaxed variation fallback.');
+      return await generateFirstFrameImage({
+        prompt: relaxedPrompt,
+        userResponse,
+        previousPlan,
+        ratio,
+        templateVariant,
+        referenceImageUri: normalizedReferenceImageUri,
+        referenceImageMimeType: normalizedReferenceImageMimeType,
+        strictReference: false,
+        allowRelaxedVariationFallback: false,
+        projectId,
+        location,
+      });
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error || 'unknown'));
+      console.warn('[FirstFrame] Relaxed variation fallback failed.');
+    }
   }
 
   throw new Error(

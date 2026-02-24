@@ -3915,6 +3915,68 @@ app.get('/api/video-file', requireApiAuth, async (req, res) => {
   }
 });
 
+const normalizeHistoryCollectionItems = (value = []) => {
+  const items = Array.isArray(value) ? value : [];
+  return items
+    .map((item, index) => {
+      if (!item || typeof item !== 'object') return null;
+      const sourcePageUrl = String(item.sourcePageUrl || item.url || '').trim();
+      const previewImageUrl = String(item.previewImageUrl || item.imageUrl || item.previewUrl || '').trim();
+      const url = String(item.url || sourcePageUrl || previewImageUrl).trim();
+      const title = String(item.title || `Reference ${index + 1}`).trim();
+      const styleTagsRaw = Array.isArray(item.style_tags)
+        ? item.style_tags
+        : (Array.isArray(item.styleTags) ? item.styleTags : []);
+      const styleTags = Array.from(
+        new Set(
+          styleTagsRaw
+            .map((tag) => String(tag || '').trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 10);
+      const domain = String(
+        item.domain ||
+        extractDomainFromUrl(sourcePageUrl || url || previewImageUrl) ||
+        ''
+      ).trim();
+      const imageGcsUri = String(item.imageGcsUri || item.gcsUri || '').trim();
+      const imageMimeType = String(item.imageMimeType || item.mimeType || '').trim();
+      const imageSource = String(item.imageSource || '').trim();
+      const reason = String(item.reason || '').trim();
+      if (!title && !previewImageUrl && !imageGcsUri && !url) return null;
+      return {
+        title,
+        url,
+        domain,
+        reason,
+        style_tags: styleTags,
+        previewImageUrl,
+        imageGcsUri,
+        imageMimeType,
+        imageSource,
+        sourcePageUrl,
+      };
+    })
+    .filter(Boolean)
+    .slice(0, Math.max(8, DUNDAS_MAX_REFERENCE_RESULTS * 2));
+};
+
+const parseHistoryAgentPlanPayload = (value = '') => {
+  const parsed = parseJsonObjectFromText(value);
+  if (!parsed || typeof parsed !== 'object') return null;
+  return {
+    workflowProfile: String(parsed.workflowProfile || '').trim(),
+    buildProcess: Array.isArray(parsed.buildProcess)
+      ? parsed.buildProcess.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 12)
+      : [],
+    missingFields: Array.isArray(parsed.missingFields)
+      ? parsed.missingFields.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 12)
+      : [],
+    collectionItems: normalizeHistoryCollectionItems(parsed.collectionItems),
+    grounding: parsed.grounding && typeof parsed.grounding === 'object' ? parsed.grounding : null,
+  };
+};
+
 app.get('/api/history', requireApiAuth, async (req, res) => {
   try {
     const offset = Math.max(0, Number(req.query.offset || 0));
@@ -3993,6 +4055,7 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
       const roleOrder = {
         user_prompt: 1,
         agent_plan: 2,
+        agent_plan_payload: 2.5,
         user_reply: 3,
         agent_answer: 4,
         final_prompt: 5,
@@ -4019,6 +4082,7 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
       return eventPriority(a) - eventPriority(b);
     });
     const chatsById = new Map();
+    const pendingPlanPayloadByConversation = new Map();
 
     const ensureChat = (conversationId) => {
       if (!chatsById.has(conversationId)) {
@@ -4056,12 +4120,51 @@ app.get('/api/history', requireApiAuth, async (req, res) => {
             chat.title = event.content.length > 28 ? `${event.content.slice(0, 28)}...` : event.content;
           }
         } else if (event.role === 'agent_plan') {
+          const pendingPayload = pendingPlanPayloadByConversation.get(event.conversationId) || null;
+          if (pendingPayload) pendingPlanPayloadByConversation.delete(event.conversationId);
           chat.messages.push({
             id: `${event.conversationId}-plan-${chat.messages.length}`,
             type: 'agent_plan',
             text: event.content,
+            workflowProfile: pendingPayload?.workflowProfile || '',
+            buildProcess: pendingPayload?.buildProcess || [],
+            missingFields: pendingPayload?.missingFields || [],
+            collectionItems: pendingPayload?.collectionItems || [],
+            grounding: pendingPayload?.grounding || null,
             timestamp: ts,
           });
+        } else if (event.role === 'agent_plan_payload') {
+          const parsedPayload = parseHistoryAgentPlanPayload(event.content);
+          if (!parsedPayload) continue;
+          let latestPlanIndex = -1;
+          for (let i = chat.messages.length - 1; i >= 0; i -= 1) {
+            if (chat.messages[i]?.type === 'agent_plan') {
+              latestPlanIndex = i;
+              break;
+            }
+          }
+          if (latestPlanIndex >= 0) {
+            const existing = chat.messages[latestPlanIndex] || {};
+            chat.messages[latestPlanIndex] = {
+              ...existing,
+              workflowProfile: String(existing.workflowProfile || parsedPayload.workflowProfile || '').trim(),
+              buildProcess:
+                Array.isArray(existing.buildProcess) && existing.buildProcess.length > 0
+                  ? existing.buildProcess
+                  : parsedPayload.buildProcess,
+              missingFields:
+                Array.isArray(existing.missingFields) && existing.missingFields.length > 0
+                  ? existing.missingFields
+                  : parsedPayload.missingFields,
+              collectionItems:
+                Array.isArray(existing.collectionItems) && existing.collectionItems.length > 0
+                  ? existing.collectionItems
+                  : parsedPayload.collectionItems,
+              grounding: existing.grounding || parsedPayload.grounding || null,
+            };
+          } else {
+            pendingPlanPayloadByConversation.set(event.conversationId, parsedPayload);
+          }
         } else if (event.role === 'user_reply') {
           chat.messages.push({
             id: `${event.conversationId}-reply-${chat.messages.length}`,
@@ -5468,6 +5571,25 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
         conversationId,
         role: 'agent_plan',
         content: result.content || '',
+      });
+      const planPayloadForHistory = {
+        workflowProfile,
+        buildProcess: Array.isArray(result?.metadata?.build_process) ? result.metadata.build_process : [],
+        missingFields: Array.isArray(result?.metadata?.missing_fields) ? result.metadata.missing_fields : [],
+        collectionItems: resolvedCollectionItems,
+        grounding: {
+          used: Boolean(result?.metadata?.grounding_used),
+          query: result?.metadata?.grounding_query || '',
+          competitorQuery: result?.metadata?.grounding_competitor_query || '',
+          adLibraryQuery: result?.metadata?.grounding_ad_library_query || '',
+          sources: Array.isArray(result?.metadata?.grounding_sources) ? result.metadata.grounding_sources : [],
+        },
+      };
+      await addAgentMemoryEntry({
+        clerkUserId: userId || 'unknown',
+        conversationId,
+        role: 'agent_plan_payload',
+        content: JSON.stringify(planPayloadForHistory),
       });
 
       // Return JSON plan/question to frontend

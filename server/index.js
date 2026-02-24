@@ -199,10 +199,9 @@ const DUNDAS_EMAIL_DOMAIN = 'dundas.life';
 const DUNDAS_TEXT_PATTERN = /\bdundas(?:\s+life|\.life)?\b/i;
 const DUNDAS_REFERENCE_SOURCE_QUERIES = [
   { source: 'pinterest', queryPrefix: 'site:pinterest.com/pin OR site:pin.it OR site:i.pinimg.com' },
-  { source: 'reddit', queryPrefix: 'site:reddit.com' },
   { source: 'google_images', queryPrefix: '' },
 ];
-const DUNDAS_REFERENCE_REQUIRED_SOCIAL_SOURCES = ['pinterest', 'reddit'];
+const DUNDAS_REFERENCE_REQUIRED_SOCIAL_SOURCES = ['pinterest'];
 const DUNDAS_MAX_REFERENCE_RESULTS = 4;
 const dundasImageValidatorTimeoutRaw = Number(process.env.DUNDAS_IMAGE_VALIDATOR_TIMEOUT_MS || 7000);
 const dundasImageValidatorMaxCallsRaw = Number(process.env.DUNDAS_IMAGE_VALIDATOR_MAX_CALLS || 12);
@@ -290,6 +289,8 @@ const GOOGLE_IMAGES_BLOCKED_DOMAINS = new Set([
   'ggpht.com',
   'youtube.com',
   'ytimg.com',
+  'reddit.com',
+  'redd.it',
 ]);
 const DUNDAS_EMERGENCY_REFERENCE_IMAGE_URLS = [
   'https://images.pexels.com/photos/774909/pexels-photo-774909.jpeg?auto=compress&cs=tinysrgb&w=1600',
@@ -1449,18 +1450,15 @@ const collectDundasVisualReferences = async ({
     ? new Map([
       ['google_images', 0],
       ['pinterest', 1],
-      ['reddit', 2],
     ])
     : new Map([
       ['pinterest', 0],
-      ['reddit', 1],
-      ['google_images', 2],
+      ['google_images', 1],
     ]);
   const sourceTargetMinimums = preferGoogleImages
     ? new Map([
       ['google_images', 2],
       ['pinterest', 0],
-      ['reddit', 0],
     ])
     : new Map(
       DUNDAS_REFERENCE_REQUIRED_SOCIAL_SOURCES.map((source) => [source, 1])
@@ -1518,9 +1516,6 @@ const collectDundasVisualReferences = async ({
           if (!isPinterestDomain(domain)) continue;
           if (!isPinterestPinCandidateUrl(url)) continue;
         }
-        if (sourceConfig.source === 'reddit' && !isRedditDomain(domain)) {
-          continue;
-        }
         const title = String(item?.title || 'Reference').trim();
         const snippet = String(item?.snippet || '').trim();
         collected.push({
@@ -1531,25 +1526,6 @@ const collectDundasVisualReferences = async ({
           snippet,
         });
       }
-    }
-  }
-
-  const existingRedditCount = collected.filter(
-    (item) => String(item?.source || '').trim().toLowerCase() === 'reddit'
-  ).length;
-  if (existingRedditCount < DUNDAS_MAX_REFERENCE_RESULTS) {
-    const redditFallbackQuery = (
-      sampledAngleQueries[0] ||
-      'single person front-facing selfie portrait upper body looking at camera natural background'
-    )
-      .replace(/\s+/g, ' ')
-      .trim();
-    const redditFallbackReferences = await searchRedditReferencePosts({
-      query: `${redditFallbackQuery} no text`.trim(),
-      maxResults: DUNDAS_MAX_REFERENCE_RESULTS * 8,
-    });
-    for (const item of redditFallbackReferences) {
-      collected.push(item);
     }
   }
 
@@ -1761,44 +1737,6 @@ const collectDundasVisualReferences = async ({
     })
   );
   let enrichedCandidates = enrichedWithPreviewRaw.filter(Boolean);
-  if (enrichedCandidates.length === 0) {
-    const emergencyReferences = await searchRedditReferencePosts({
-      query: 'single person selfie looking at camera natural background no text',
-      maxResults: DUNDAS_MAX_REFERENCE_RESULTS * 4,
-    });
-    enrichedCandidates = emergencyReferences
-      .map((item) => {
-        const previewImageUrl = String(item?.candidatePreviewImageUrl || item?.previewImageUrl || '').trim();
-        if (!previewImageUrl) return null;
-        const title = String(item?.title || 'Reddit reference').trim();
-        const snippet = String(item?.snippet || '').trim();
-        const sourcePageUrl = String(item?.sourcePageUrl || item?.url || '').trim();
-        const personCueScore = scoreLikelyPersonReference({
-          title,
-          snippet,
-          url: sourcePageUrl,
-          imageUrl: previewImageUrl,
-        });
-        return {
-          ...item,
-          title,
-          snippet,
-          previewImageUrl,
-          sourceImageUrl: previewImageUrl,
-          sourcePageUrl,
-          personCueScore,
-          isStrictMatch:
-            personCueScore >= 7 &&
-            hasStrongSelfiePersonCue({
-              title,
-              snippet,
-              url: sourcePageUrl,
-              imageUrl: previewImageUrl,
-            }),
-        };
-      })
-      .filter(Boolean);
-  }
   const strictCandidates = enrichedCandidates.filter((item) => Boolean(item?.isStrictMatch));
   const candidatePool = strictCandidates.length > 0 ? strictCandidates : enrichedCandidates;
   const orderedCandidates = shuffleWithSeed(candidatePool, `${requestSeed}:candidate_pool`).sort((a, b) => {

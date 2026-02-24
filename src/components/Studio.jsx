@@ -109,6 +109,12 @@ function Studio() {
     const [promptTemplates, setPromptTemplates] = useState([]);
     const [subscriptionStatus, setSubscriptionStatus] = useState({ usage: { used: 0, limit: null } });
     const [billingModal, setBillingModal] = useState({ open: false, title: '', message: '' });
+    const [nanoPromptComposer, setNanoPromptComposer] = useState({
+        open: false,
+        item: null,
+        sourceTitle: '',
+        value: '',
+    });
 
     // UI State
     const [isGenerating, setIsGenerating] = useState(false);
@@ -1566,6 +1572,31 @@ function Studio() {
         }
     };
 
+    const openNanoPromptComposer = ({ item = {}, sourceTitle = '' } = {}) => {
+        const normalizedItem = item && typeof item === 'object' ? item : null;
+        if (!normalizedItem) return;
+        const resolvedSourceTitle = String(
+            sourceTitle ||
+            normalizedItem?.title ||
+            'selected reference'
+        ).trim();
+        setNanoPromptComposer({
+            open: true,
+            item: normalizedItem,
+            sourceTitle: resolvedSourceTitle,
+            value: '',
+        });
+    };
+
+    const closeNanoPromptComposer = () => {
+        setNanoPromptComposer({
+            open: false,
+            item: null,
+            sourceTitle: '',
+            value: '',
+        });
+    };
+
     const handleQuickReply = (chipValue) => {
         if (isGenerating) return;
         const buildActiveReferenceCollectionItem = () => {
@@ -1632,7 +1663,10 @@ function Studio() {
                 setTimeout(() => setShareStatus(''), 2800);
                 return;
             }
-            handleSelectCollectionImage({ item: activeItem, action: 'generate_similar_custom_prompt' });
+            openNanoPromptComposer({
+                item: activeItem,
+                sourceTitle: String(activeItem?.title || 'active reference').trim(),
+            });
             return;
         }
         if (chipValue === 'Skip first frame') {
@@ -1809,7 +1843,11 @@ function Studio() {
         };
     };
 
-    const handleSelectCollectionImage = async ({ item = {}, action = 'use' } = {}) => {
+    const handleSelectCollectionImage = async ({
+        item = {},
+        action = 'use',
+        customPromptOverride,
+    } = {}) => {
         const normalizedAction = String(action || 'use').trim().toLowerCase();
         const actionMode = normalizedAction === 'generate_similar' || normalizedAction === 'generate_similar_custom_prompt'
             ? normalizedAction
@@ -1827,12 +1865,12 @@ function Studio() {
         }
         let customNanoPrompt = '';
         if (actionMode === 'generate_similar_custom_prompt') {
-            const customPromptDraft = window.prompt(
-                'Adjust Nano Banana prompt for this regeneration (optional). Leave blank to use the default style.',
-                'Keep one person with similar framing and natural light, but change expression and head angle slightly.'
-            );
-            if (customPromptDraft === null) return;
-            customNanoPrompt = String(customPromptDraft || '').trim();
+            if (typeof customPromptOverride === 'string') {
+                customNanoPrompt = String(customPromptOverride || '').trim();
+            } else {
+                openNanoPromptComposer({ item: collectionItem, sourceTitle });
+                return;
+            }
         }
 
         let generationMessageId = '';
@@ -1896,8 +1934,10 @@ function Studio() {
                 }));
                 appendAgentAnswerEvent({
                     thinkingLine: 'Nano Banana call started.',
-                    text: actionMode === 'generate_similar_custom_prompt'
+                    text: actionMode === 'generate_similar_custom_prompt' && customNanoPrompt
                         ? 'Generating a similar image using your custom Nano Banana prompt.'
+                        : actionMode === 'generate_similar_custom_prompt'
+                            ? 'Generating a similar image with updated Nano Banana settings.'
                         : 'Generating a similar image now.',
                 });
                 const basePrompt = [
@@ -2040,6 +2080,22 @@ function Studio() {
         } finally {
             setIsUploadingImage(false);
         }
+    };
+
+    const submitNanoPromptComposer = async () => {
+        if (isUploadingImage || isGenerating) return;
+        const composerItem = nanoPromptComposer?.item;
+        if (!composerItem || typeof composerItem !== 'object') {
+            closeNanoPromptComposer();
+            return;
+        }
+        const promptOverride = String(nanoPromptComposer?.value || '').trim();
+        closeNanoPromptComposer();
+        await handleSelectCollectionImage({
+            item: composerItem,
+            action: 'generate_similar_custom_prompt',
+            customPromptOverride: promptOverride,
+        });
     };
 
     const handleRateVideo = async ({ requestId, rating }) => {
@@ -2873,6 +2929,53 @@ function Studio() {
                             </div>
                         </div>
                     )}
+                {nanoPromptComposer.open && (
+                    <div className="absolute bottom-36 left-1/2 -translate-x-1/2 z-[78] w-full max-w-2xl px-6 pointer-events-none">
+                        <div className="pointer-events-auto rounded-2xl border border-cyan-300/35 bg-[#081423]/94 backdrop-blur-xl p-4 shadow-2xl">
+                            <p className="text-[11px] uppercase tracking-[0.16em] text-cyan-200/85 mb-1">
+                                Nano Banana Prompt
+                            </p>
+                            <p className="text-sm text-slate-100">
+                                Adjust prompt for <span className="text-cyan-200">{nanoPromptComposer.sourceTitle || 'selected reference'}</span>.
+                            </p>
+                            <textarea
+                                value={nanoPromptComposer.value}
+                                onChange={(event) =>
+                                    setNanoPromptComposer((prev) => ({ ...prev, value: event.target.value }))
+                                }
+                                placeholder="Optional: e.g., keep one person with similar framing, but change expression and head angle slightly."
+                                className="mt-3 min-h-[86px] w-full rounded-xl border border-cyan-300/30 bg-slate-950/55 px-3 py-2 text-sm text-cyan-50 placeholder:text-cyan-200/45 outline-none focus:border-cyan-300/55"
+                                disabled={isGenerating || isUploadingImage}
+                            />
+                            <div className="mt-3 flex items-center justify-end gap-2">
+                                <button
+                                    type="button"
+                                    onClick={closeNanoPromptComposer}
+                                    disabled={isGenerating || isUploadingImage}
+                                    className={`rounded-full border px-3.5 py-1.5 text-xs transition-colors ${
+                                        isGenerating || isUploadingImage
+                                            ? 'cursor-not-allowed border-gray-700 bg-gray-800/70 text-gray-500'
+                                            : 'border-slate-300/30 bg-slate-900/45 text-slate-200 hover:bg-slate-800/60'
+                                    }`}
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={submitNanoPromptComposer}
+                                    disabled={isGenerating || isUploadingImage}
+                                    className={`rounded-full border px-4 py-1.5 text-xs font-semibold transition-colors ${
+                                        isGenerating || isUploadingImage
+                                            ? 'cursor-not-allowed border-gray-700 bg-gray-800/70 text-gray-500'
+                                            : 'border-cyan-300/45 bg-cyan-900/40 text-cyan-100 hover:bg-cyan-800/55'
+                                    }`}
+                                >
+                                    Regenerate
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
                 <BottomBar
                     prompt={prompt} setPrompt={setPrompt}
                     agentMode={routeAgentMode}

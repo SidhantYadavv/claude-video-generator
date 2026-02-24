@@ -229,6 +229,7 @@ export const generateFirstFrame = async ({
     templateVariant,
     referenceImageUri,
     referenceImageMimeType,
+    strictReference,
     getToken,
 }) => {
     const apiBase = import.meta.env.VITE_API_BASE_URL || '';
@@ -250,6 +251,7 @@ export const generateFirstFrame = async ({
             templateVariant,
             referenceImageUri: String(referenceImageUri || '').trim(),
             referenceImageMimeType: String(referenceImageMimeType || '').trim(),
+            strictReference: Boolean(strictReference),
         }),
     });
     if (!response.ok) {

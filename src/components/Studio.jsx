@@ -1830,14 +1830,20 @@ function Studio() {
                     thinkingLine: 'Nano Banana call started.',
                     text: 'Generating a similar image now.',
                 });
-                const basePrompt = String(activePlan?.originalPrompt || prompt || sourceTitle || '').trim()
-                    || 'Photorealistic person in a natural lifestyle background.';
+                const basePrompt = [
+                    'Match the attached reference image as closely as possible.',
+                    'Photorealistic single-person selfie-style portrait, upper body, face centered, looking at camera.',
+                    'Keep similar framing, camera distance, pose, background category, and natural lighting as the reference.',
+                    'Do not add extra people and do not change scene type.',
+                ].join('\n');
                 const generated = await generateFirstFrame({
                     prompt: basePrompt,
                     userResponse: [
                         `Reference source: ${sourceTitle}.`,
-                        'Create one photorealistic image with a similar camera angle and natural background.',
-                        'Single realistic person only with candid lifestyle styling.',
+                        'Create one photorealistic image that closely matches the reference composition and subject styling.',
+                        'Single realistic person only (exactly one person).',
+                        'Preserve selfie/front-camera feel, upper-body framing, and direct eye-contact orientation.',
+                        'No side-profile, no crowd, no two-person scene, no meeting scene.',
                         'No text, logos, subtitles, signs, labels, watermark, collage, or overlays.',
                     ].join('\n'),
                     previousPlan: String(activePlan?.content || '').trim() || 'Use attached reference image as visual grounding.',
@@ -1845,6 +1851,7 @@ function Studio() {
                     templateVariant: 'A',
                     referenceImageUri: resolvedReference.gcsUri,
                     referenceImageMimeType: resolvedReference.mimeType || 'image/jpeg',
+                    strictReference: true,
                     getToken,
                 });
                 const generatedCandidate = mapFirstFrameToCandidate(generated, 'A');

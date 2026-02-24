@@ -2521,11 +2521,23 @@ const generateFirstFrameImage = async ({
   templateVariant = '',
   referenceImageUri = '',
   referenceImageMimeType = '',
+  strictReference = false,
   projectId = '',
   location = 'us-central1',
 }) => {
   const built = buildFirstFramePrompt({ prompt, userResponse, previousPlan, templateVariant });
-  const firstFramePrompt = built.promptText;
+  const firstFramePrompt = [
+    built.promptText,
+    strictReference
+      ? [
+          'Strict reference mode: keep output highly similar to the attached reference image.',
+          'Preserve subject count (exactly one person), framing, and scene category.',
+          'Do not introduce extra people, meetings, or unrelated settings.',
+        ].join('\n')
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
   if (!firstFramePrompt) {
     throw new Error('Missing first-frame prompt input.');
   }
@@ -2540,7 +2552,15 @@ const generateFirstFrameImage = async ({
     throw new Error('Failed to obtain Google access token for first-frame image generation.');
   }
 
-  const modelCandidates = normalizeImageModelCandidates();
+  const modelCandidates = (() => {
+    const baseCandidates = normalizeImageModelCandidates();
+    if (!strictReference) return baseCandidates;
+    return [...baseCandidates].sort((a, b) => {
+      const aFast = /fast/i.test(String(a || '')) ? 1 : 0;
+      const bFast = /fast/i.test(String(b || '')) ? 1 : 0;
+      return aFast - bFast;
+    });
+  })();
   const aspectRatio = normalizeFirstFrameAspectRatio(ratio);
   const normalizedReferenceImageUri = String(referenceImageUri || '').trim();
   const normalizedReferenceImageMimeType =
@@ -2593,6 +2613,19 @@ const generateFirstFrameImage = async ({
         }
         if (
           normalizedReferenceImageUri &&
+          strictReference &&
+          shouldRetryFirstFrameWithoutReference({
+            statusCode: response.status,
+            errorText,
+          })
+        ) {
+          lastError = new Error(initialError);
+          console.warn(`[FirstFrame] Reference validation issue; trying next model with reference: ${modelId}`);
+          continue;
+        }
+        if (
+          normalizedReferenceImageUri &&
+          !strictReference &&
           shouldRetryFirstFrameWithoutReference({
             statusCode: response.status,
             errorText,
@@ -4664,6 +4697,7 @@ app.post('/api/generate-first-frame', requireApiAuth, async (req, res) => {
     const ratio = normalizeFirstFrameAspectRatio(req.body?.ratio || '16:9');
     const referenceImageUri = String(req.body?.referenceImageUri || '').trim();
     const referenceImageMimeType = String(req.body?.referenceImageMimeType || '').trim();
+    const strictReference = toBoolean(req.body?.strictReference);
     const projectId = process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT;
     const location = process.env.GCP_LOCATION || 'us-central1';
     const bucketName = parseBucketFromOutputUri();
@@ -4689,6 +4723,7 @@ app.post('/api/generate-first-frame', requireApiAuth, async (req, res) => {
       templateVariant,
       referenceImageUri,
       referenceImageMimeType,
+      strictReference,
       projectId,
       location,
     });

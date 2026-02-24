@@ -330,9 +330,16 @@ function Studio() {
         return selected;
     };
 
-    const appendAgentAnswerEvent = ({ eventType = '', text = '', thinkingLine = '' }) => {
+    const appendAgentAnswerEvent = ({ eventType = '', text = '', thinkingLine = '', quickReplies = [] }) => {
         const body = String(text || '').trim();
         if (!body) return;
+        const normalizedQuickReplies = Array.from(
+            new Set(
+                (Array.isArray(quickReplies) ? quickReplies : [])
+                    .map((chip) => String(chip || '').trim())
+                    .filter(Boolean)
+            )
+        ).slice(0, 4);
         setChats((prev) => prev.map((chat) => {
             if (chat.id !== currentChatId) return chat;
             if (eventType && chat.messages.some((msg) => msg.type === 'agent_answer' && msg.eventType === eventType)) {
@@ -348,6 +355,7 @@ function Studio() {
                         eventType: eventType || undefined,
                         text: body,
                         thinkingLine: thinkingLine || '',
+                        quickReplies: normalizedQuickReplies,
                         timestamp: toTimestamp(),
                     },
                 ],
@@ -1591,8 +1599,19 @@ function Studio() {
             onGenerate('Regenerate first frame with Nano Banana so I can compare.');
             return;
         }
+        if (chipValue === 'Generate another similar image' || chipValue === 'Recreate similar image') {
+            onGenerate('Regenerate first frame with Nano Banana so I can compare.');
+            return;
+        }
         if (chipValue === 'Skip first frame') {
             onGenerate('Skip first frame and generate the final video now.');
+            return;
+        }
+        if (chipValue === 'Generate final video now') {
+            onGenerate('Approve this frame and render the final video now.', {
+                firstFrameDecisionOverride: 'approve',
+                bypassFirstFrameGeneration: true,
+            });
             return;
         }
         onGenerate(chipValue);
@@ -1906,6 +1925,11 @@ function Studio() {
                 appendAgentAnswerEvent({
                     thinkingLine: 'Nano Banana output ready.',
                     text: `Generated a similar image from "${sourceTitle}" and set it as your active reference frame.`,
+                    quickReplies: [
+                        'Generate another similar image',
+                        'Use this first frame',
+                        'Skip first frame',
+                    ],
                 });
                 setShareStatus(`Generated similar image: ${sourceTitle}`);
                 setTimeout(() => setShareStatus(''), 2800);

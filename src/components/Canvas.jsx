@@ -631,6 +631,12 @@ const Canvas = ({
                     }
 
                     if (msg.type === 'agent_answer') {
+                        const actionChips = Array.isArray(msg.quickReplies)
+                            ? msg.quickReplies
+                                .map((chip) => String(chip || '').trim())
+                                .filter(Boolean)
+                                .slice(0, 4)
+                            : [];
                         return (
                             <div key={msg.id} className="group animate-in fade-in slide-in-from-bottom-8 duration-700 ease-out flex w-full justify-start">
                                 <div className="max-w-3xl bg-cyan-950/40 border border-cyan-500/30 backdrop-blur-md rounded-2xl p-5 shadow-xl">
@@ -646,6 +652,25 @@ const Canvas = ({
                                     <p className="text-cyan-100 text-sm leading-6 whitespace-pre-wrap">
                                         {toCompactText(msg.text, 280)}
                                     </p>
+                                    {actionChips.length > 0 && (
+                                        <div className="mt-3 flex flex-wrap gap-2">
+                                            {actionChips.map((chip) => (
+                                                <button
+                                                    key={`${msg.id}-quick-${chip}`}
+                                                    type="button"
+                                                    onClick={() => typeof onQuickReply === 'function' && onQuickReply(chip)}
+                                                    disabled={isGenerating || typeof onQuickReply !== 'function'}
+                                                    className={`rounded-full border px-3 py-1.5 text-xs transition-colors ${
+                                                        isGenerating
+                                                            ? 'cursor-not-allowed border-gray-700 bg-gray-800/60 text-gray-400'
+                                                            : 'border-cyan-300/45 bg-cyan-900/35 text-cyan-100 hover:bg-cyan-800/45'
+                                                    }`}
+                                                >
+                                                    {chip}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
                                 </div>
                             </div>
                         );

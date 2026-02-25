@@ -3388,63 +3388,101 @@ Rewrite requirements:
             requestBody.parameters.resolution = resolution;
         }
 
-        // Veo requires the PredictLongRunning endpoint.
-        const startResponse = await fetch(predictLongRunningUrl, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${bearerToken}`,
-            },
-            body: JSON.stringify(requestBody),
-        });
-
-        if (!startResponse.ok) {
-            const errorText = await startResponse.text();
-            throw new Error(`Vertex AI API Error (${startResponse.status}): ${errorText}`);
-        }
-
-        const initialOperation = await startResponse.json();
-        if (!initialOperation?.name) {
-            throw new Error(`Vertex did not return an operation name: ${JSON.stringify(initialOperation)}`);
-        }
-
         const pollTimeoutMs = Number(process.env.VERTEX_POLL_TIMEOUT_MS || 240000);
         const pollIntervalMs = Number(process.env.VERTEX_POLL_INTERVAL_MS || 5000);
-        const pollStartedAt = Date.now();
-        let operation = initialOperation;
+        const retryCountRaw = Number(process.env.VERTEX_INTERNAL_ERROR_RETRIES || 1);
+        const maxInternalRetries = Math.max(
+            0,
+            Math.min(3, Number.isFinite(retryCountRaw) ? retryCountRaw : 1)
+        );
+        const isRetriableVertexInternalMessage = (value = '') => {
+            const text = String(value || '').toLowerCase();
+            return (
+                text.includes('vertex operation failed (13)') ||
+                text.includes('"code":13') ||
+                text.includes('status":"internal"') ||
+                text.includes('internal error')
+            );
+        };
 
-        while (!operation.done) {
-            if (Date.now() - pollStartedAt > pollTimeoutMs) {
-                throw new Error(
-                    `Vertex operation timed out after ${pollTimeoutMs}ms. Operation: ${operation.name}`
-                );
-            }
+        let operation = null;
+        for (let attempt = 0; attempt <= maxInternalRetries; attempt += 1) {
+            try {
+                // Veo requires the PredictLongRunning endpoint.
+                const startResponse = await fetch(predictLongRunningUrl, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${bearerToken}`,
+                    },
+                    body: JSON.stringify(requestBody),
+                });
 
-            await sleep(pollIntervalMs);
-            const fetchPredictOperationUrl = `${baseModelUrl}:fetchPredictOperation`;
-            const operationResponse = await fetch(fetchPredictOperationUrl, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${bearerToken}`,
-                },
-                body: JSON.stringify({
-                    operationName: operation.name,
-                }),
-            });
-            if (!operationResponse.ok) {
-                const errorText = await operationResponse.text();
-                throw new Error(
-                    `Vertex operation status error (${operationResponse.status}): ${errorText}`
+                if (!startResponse.ok) {
+                    const errorText = await startResponse.text();
+                    throw new Error(`Vertex AI API Error (${startResponse.status}): ${errorText}`);
+                }
+
+                const initialOperation = await startResponse.json();
+                if (!initialOperation?.name) {
+                    throw new Error(`Vertex did not return an operation name: ${JSON.stringify(initialOperation)}`);
+                }
+
+                const pollStartedAt = Date.now();
+                let attemptOperation = initialOperation;
+
+                while (!attemptOperation.done) {
+                    if (Date.now() - pollStartedAt > pollTimeoutMs) {
+                        throw new Error(
+                            `Vertex operation timed out after ${pollTimeoutMs}ms. Operation: ${attemptOperation.name}`
+                        );
+                    }
+
+                    await sleep(pollIntervalMs);
+                    const fetchPredictOperationUrl = `${baseModelUrl}:fetchPredictOperation`;
+                    const operationResponse = await fetch(fetchPredictOperationUrl, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            Authorization: `Bearer ${bearerToken}`,
+                        },
+                        body: JSON.stringify({
+                            operationName: attemptOperation.name,
+                        }),
+                    });
+                    if (!operationResponse.ok) {
+                        const errorText = await operationResponse.text();
+                        throw new Error(
+                            `Vertex operation status error (${operationResponse.status}): ${errorText}`
+                        );
+                    }
+                    attemptOperation = await operationResponse.json();
+                }
+
+                if (attemptOperation.error) {
+                    const errorCode = attemptOperation.error.code ?? 'unknown';
+                    const errorMessage = attemptOperation.error.message ?? 'unknown error';
+                    const operationId = attemptOperation.name ? ` Operation ID: ${attemptOperation.name}.` : '';
+                    throw new Error(`Vertex operation failed (${errorCode}): ${errorMessage}${operationId}`);
+                }
+
+                operation = attemptOperation;
+                break;
+            } catch (operationError) {
+                const errorMessage =
+                    operationError instanceof Error ? operationError.message : String(operationError || '');
+                const canRetry =
+                    attempt < maxInternalRetries && isRetriableVertexInternalMessage(errorMessage);
+                if (!canRetry) throw operationError;
+                console.warn(
+                    `[Vertex] Internal error during video generation attempt ${attempt + 1}/${maxInternalRetries + 1}. Retrying...`
                 );
+                await sleep(1000 * (attempt + 1));
             }
-            operation = await operationResponse.json();
         }
 
-        if (operation.error) {
-            const errorCode = operation.error.code ?? 'unknown';
-            const errorMessage = operation.error.message ?? 'unknown error';
-            throw new Error(`Vertex operation failed (${errorCode}): ${errorMessage}`);
+        if (!operation) {
+            throw new Error('Vertex operation failed before completion.');
         }
 
         const data = findPredictionPayload(operation.response) || findPredictionPayload(operation);

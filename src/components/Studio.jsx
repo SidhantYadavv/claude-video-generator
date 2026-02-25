@@ -38,6 +38,13 @@ function Studio() {
     const inferErrorCategory = (error) => {
         if (error?.category) return error.category;
         const text = String(error?.message || '').toLowerCase();
+        if (
+            text.includes('vertex operation failed (13)') ||
+            (text.includes('vertex') && text.includes('internal error')) ||
+            text.includes('status":"internal"')
+        ) {
+            return 'vertex_internal';
+        }
         if (text.includes('subscription')) return 'subscription';
         if (text.includes('quota') || text.includes('limit')) return 'quota';
         if (text.includes('permission') || text.includes('forbidden') || text.includes('403')) return 'permissions';
@@ -154,6 +161,7 @@ function Studio() {
     const historyVideoBlobUrlsRef = useRef([]);
     const hydratedChatIdsRef = useRef(new Set());
     const lastBillingReasonRef = useRef('');
+    const collectionUploadInputRef = useRef(null);
 
     // Derived State
     const currentChat = chats.find(c => c.id === currentChatId) || chats[0] || defaultChat;
@@ -1769,8 +1777,29 @@ function Studio() {
         reader.readAsDataURL(file);
     });
 
+    const SUPPORTED_REFERENCE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    const SUPPORTED_REFERENCE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp']);
+
+    const isSupportedReferenceUpload = (file) => {
+        if (!file) return false;
+        const mimeType = String(file.type || '').trim().toLowerCase();
+        const extension = String(file.name || '')
+            .trim()
+            .toLowerCase()
+            .split('.')
+            .pop() || '';
+        const mimeSupported = mimeType ? SUPPORTED_REFERENCE_MIME_TYPES.has(mimeType) : false;
+        const extensionSupported = extension ? SUPPORTED_REFERENCE_EXTENSIONS.has(extension) : false;
+        return mimeSupported || extensionSupported;
+    };
+
     const handleImageUpload = async (file) => {
         try {
+            if (!isSupportedReferenceUpload(file)) {
+                setShareStatus('Unsupported image format. Use JPG, PNG, or WebP.');
+                setTimeout(() => setShareStatus(''), 3200);
+                return null;
+            }
             setIsUploadingImage(true);
             const dataUrl = await fileToDataUrl(file);
             const uploaded = await uploadReferenceImage({
@@ -1779,20 +1808,23 @@ function Studio() {
                 mimeType: file.type || 'image/jpeg',
                 getToken,
             });
-            setReferenceImage({
+            const uploadedReference = {
                 gcsUri: uploaded.gcsUri,
                 // Use local data URL for immediate preview so it does not depend on auth-protected image endpoint.
                 previewUrl: dataUrl,
                 serverPreviewUrl: uploaded.previewUrl,
                 mimeType: uploaded.mimeType || file.type || 'image/jpeg',
                 source: 'uploaded',
-            });
+            };
+            setReferenceImage(uploadedReference);
             setFirstFrameApproval(null);
             setFirstFrameCandidates([]);
+            return uploadedReference;
         } catch (error) {
             console.error('Reference image upload failed:', error);
             setShareStatus('Image upload failed.');
             setTimeout(() => setShareStatus(''), 3000);
+            return null;
         } finally {
             setIsUploadingImage(false);
         }
@@ -2080,6 +2112,38 @@ function Studio() {
         } finally {
             setIsUploadingImage(false);
         }
+    };
+
+    const openCollectionReferenceUpload = () => {
+        if (isGenerating || isUploadingImage) return;
+        if (!collectionUploadInputRef.current) return;
+        collectionUploadInputRef.current.click();
+    };
+
+    const handleCollectionReferenceUploadChange = async (event) => {
+        const file = event?.target?.files?.[0] || null;
+        if (event?.target) {
+            event.target.value = '';
+        }
+        if (!file) return;
+
+        const uploadedReference = await handleImageUpload(file);
+        if (!uploadedReference?.gcsUri) return;
+
+        await handleSelectCollectionImage({
+            item: {
+                title: file.name ? `Uploaded reference (${file.name})` : 'Uploaded reference',
+                url: String(uploadedReference.gcsUri || '').trim(),
+                domain: 'uploaded',
+                reason: 'User-uploaded reference image used for Nano Banana variation.',
+                previewImageUrl: String(uploadedReference.previewUrl || '').trim(),
+                imageGcsUri: String(uploadedReference.gcsUri || '').trim(),
+                imageMimeType: String(uploadedReference.mimeType || 'image/jpeg').trim(),
+                imageSource: 'user_upload',
+                style_tags: ['uploaded_reference', 'person_pov'],
+            },
+            action: 'generate_similar',
+        });
     };
 
     const submitNanoPromptComposer = async () => {
@@ -2788,6 +2852,7 @@ function Studio() {
                         onCreateVariant={handleCreateVariant}
                         onRegenerateShot={handleRegenerateShot}
                         onSelectCollectionImage={handleSelectCollectionImage}
+                        onUploadCollectionReference={openCollectionReferenceUpload}
                     />
                 </div>
                 {activePlan && quickChips.length > 0 && (
@@ -2976,6 +3041,13 @@ function Studio() {
                         </div>
                     </div>
                 )}
+                <input
+                    ref={collectionUploadInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={handleCollectionReferenceUploadChange}
+                />
                 <BottomBar
                     prompt={prompt} setPrompt={setPrompt}
                     agentMode={routeAgentMode}

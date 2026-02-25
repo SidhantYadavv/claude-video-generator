@@ -69,6 +69,7 @@ const errorCategoryHelp = {
     permissions: 'Service account or project permissions are missing.',
     validation: 'Input is invalid (prompt, image, or parameters).',
     timeout: 'Generation timed out. Retry with a shorter prompt.',
+    vertex_internal: 'Vertex returned an internal error. Retry should usually work.',
     unknown: 'Unexpected error. Retry and check backend logs.',
 };
 
@@ -109,6 +110,7 @@ const Canvas = ({
     onCreateVariant,
     onRegenerateShot,
     onSelectCollectionImage,
+    onUploadCollectionReference,
 }) => {
     const scrollRef = useRef(null);
     const hasInitialScrollRef = useRef(false);
@@ -318,7 +320,23 @@ const Canvas = ({
                                         )}
                                         {compactCollectionItems.length > 0 && (
                                             <div className="rounded-xl border border-fuchsia-400/20 bg-fuchsia-950/20 p-4">
-                                                <p className="text-[11px] uppercase tracking-wider text-fuchsia-200/90 font-semibold mb-2">Collection</p>
+                                                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                                                    <p className="text-[11px] uppercase tracking-wider text-fuchsia-200/90 font-semibold">Collection</p>
+                                                    {typeof onUploadCollectionReference === 'function' && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => onUploadCollectionReference({ message: msg })}
+                                                            disabled={isGenerating}
+                                                            className={`rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+                                                                isGenerating
+                                                                    ? 'cursor-not-allowed border-gray-700 bg-gray-800/60 text-gray-500'
+                                                                    : 'border-cyan-300/45 bg-cyan-900/30 text-cyan-100 hover:bg-cyan-800/40'
+                                                            }`}
+                                                        >
+                                                            Upload reference + generate
+                                                        </button>
+                                                    )}
+                                                </div>
                                                 <div className="grid grid-cols-2 gap-3">
                                                     {compactCollectionItems.map((item, idx) => (
                                                         <div key={`${msg.id}-collection-${idx}`} className="rounded-lg border border-fuchsia-300/20 bg-black/20 p-2.5">

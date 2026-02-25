@@ -296,7 +296,22 @@ const DUNDAS_EMERGENCY_REFERENCE_IMAGE_URLS = [
   'https://images.pexels.com/photos/774909/pexels-photo-774909.jpeg?auto=compress&cs=tinysrgb&w=1600',
   'https://images.pexels.com/photos/415829/pexels-photo-415829.jpeg?auto=compress&cs=tinysrgb&w=1600',
   'https://images.pexels.com/photos/3760857/pexels-photo-3760857.jpeg?auto=compress&cs=tinysrgb&w=1600',
+  'https://images.pexels.com/photos/733872/pexels-photo-733872.jpeg?auto=compress&cs=tinysrgb&w=1600',
+  'https://images.pexels.com/photos/614810/pexels-photo-614810.jpeg?auto=compress&cs=tinysrgb&w=1600',
+  'https://images.pexels.com/photos/220453/pexels-photo-220453.jpeg?auto=compress&cs=tinysrgb&w=1600',
+  'https://images.pexels.com/photos/91227/pexels-photo-91227.jpeg?auto=compress&cs=tinysrgb&w=1600',
+  'https://images.pexels.com/photos/428338/pexels-photo-428338.jpeg?auto=compress&cs=tinysrgb&w=1600',
+  'https://images.pexels.com/photos/1181519/pexels-photo-1181519.jpeg?auto=compress&cs=tinysrgb&w=1600',
+  'https://images.pexels.com/photos/1181686/pexels-photo-1181686.jpeg?auto=compress&cs=tinysrgb&w=1600',
+  'https://images.pexels.com/photos/1181424/pexels-photo-1181424.jpeg?auto=compress&cs=tinysrgb&w=1600',
+  'https://images.pexels.com/photos/1181690/pexels-photo-1181690.jpeg?auto=compress&cs=tinysrgb&w=1600',
+  'https://images.pexels.com/photos/1181722/pexels-photo-1181722.jpeg?auto=compress&cs=tinysrgb&w=1600',
+  'https://images.pexels.com/photos/2379004/pexels-photo-2379004.jpeg?auto=compress&cs=tinysrgb&w=1600',
+  'https://images.pexels.com/photos/1681010/pexels-photo-1681010.jpeg?auto=compress&cs=tinysrgb&w=1600',
+  'https://images.pexels.com/photos/1184572/pexels-photo-1184572.jpeg?auto=compress&cs=tinysrgb&w=1600',
 ];
+const DUNDAS_EMERGENCY_ROTATION_MEMORY_LIMIT = 18;
+const dundasRecentEmergencyImageUrlsByUser = new Map();
 const GOOGLE_IMAGES_USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7_1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36';
 
@@ -419,6 +434,59 @@ const shuffleWithSeed = (items = [], seedValue = '') => {
     [list[index], list[swapIndex]] = [list[swapIndex], list[index]];
   }
   return list;
+};
+
+const normalizeFallbackRotationUserKey = (value = '') => {
+  const normalized = String(value || '').trim().toLowerCase();
+  return normalized || 'anonymous';
+};
+
+const readRecentEmergencyFallbackImageHistory = (userKey = '') => {
+  const history = dundasRecentEmergencyImageUrlsByUser.get(userKey);
+  if (!Array.isArray(history)) return [];
+  return history
+    .map((item) => normalizeHttpUrl(item))
+    .filter(Boolean)
+    .slice(-DUNDAS_EMERGENCY_ROTATION_MEMORY_LIMIT);
+};
+
+const writeRecentEmergencyFallbackImageHistory = (userKey = '', imageUrls = []) => {
+  if (!userKey) return;
+  const normalizedRecent = readRecentEmergencyFallbackImageHistory(userKey);
+  const normalizedIncoming = Array.isArray(imageUrls)
+    ? imageUrls.map((item) => normalizeHttpUrl(item)).filter(Boolean)
+    : [];
+  const merged = normalizedRecent.concat(normalizedIncoming);
+  const deduped = [];
+  const seen = new Set();
+  for (let index = merged.length - 1; index >= 0; index -= 1) {
+    const item = merged[index];
+    if (!item || seen.has(item)) continue;
+    seen.add(item);
+    deduped.unshift(item);
+    if (deduped.length >= DUNDAS_EMERGENCY_ROTATION_MEMORY_LIMIT) break;
+  }
+  dundasRecentEmergencyImageUrlsByUser.set(userKey, deduped);
+};
+
+const selectEmergencyFallbackImageUrls = ({
+  userId = '',
+  requestSeed = '',
+  limit = DUNDAS_MAX_REFERENCE_RESULTS,
+} = {}) => {
+  const cappedLimit = Math.max(1, Math.min(8, Number(limit || DUNDAS_MAX_REFERENCE_RESULTS)));
+  const userKey = normalizeFallbackRotationUserKey(userId);
+  const recent = new Set(readRecentEmergencyFallbackImageHistory(userKey));
+  const shuffledPool = shuffleWithSeed(
+    DUNDAS_EMERGENCY_REFERENCE_IMAGE_URLS,
+    `${String(requestSeed || 'fallback').trim()}:emergency_fallback`
+  );
+  const prioritizedPool = shuffledPool
+    .filter((url) => !recent.has(url))
+    .concat(shuffledPool.filter((url) => recent.has(url)));
+  const selected = prioritizedPool.slice(0, cappedLimit);
+  writeRecentEmergencyFallbackImageHistory(userKey, selected);
+  return selected;
 };
 
 const normalizeGeminiModelId = (value = '') =>
@@ -1216,15 +1284,18 @@ const extractGoogleImageUrlsFromHtml = (html = '', maxResults = 24) => {
   return Array.from(candidates);
 };
 
-const searchGoogleImages = async (query = '', maxResults = 10) => {
+const searchGoogleImages = async (query = '', maxResults = 10, { seed = '' } = {}) => {
   const normalizedQuery = String(query || '').trim();
   if (!normalizedQuery) return [];
   const cappedLimit = Math.max(1, Math.min(24, Number(maxResults || 10)));
   const baseQuery = `${normalizedQuery} -logo -watermark -text -meme -poster -screenshot`;
-  const endpoints = [
-    `https://www.google.com/search?q=${encodeURIComponent(baseQuery)}&tbm=isch&hl=en`,
-    `https://www.google.com/search?q=${encodeURIComponent(baseQuery)}&hl=en&udm=2`,
-  ];
+  const requestSeed = String(seed || `${baseQuery}:${Date.now()}:${Math.random()}`).trim();
+  const startOffsets = shuffleWithSeed([0, 10, 20, 30], `${requestSeed}:offsets`).slice(0, 3);
+  const endpoints = [];
+  for (const offset of startOffsets) {
+    endpoints.push(`https://www.google.com/search?q=${encodeURIComponent(baseQuery)}&tbm=isch&hl=en&start=${offset}`);
+    endpoints.push(`https://www.google.com/search?q=${encodeURIComponent(baseQuery)}&hl=en&udm=2&start=${offset}`);
+  }
   const seen = new Set();
   const results = [];
   for (const endpoint of endpoints) {
@@ -1487,7 +1558,9 @@ const collectDundasVisualReferences = async ({
       sourceConfig.source === 'google_images' ? googleQueryVariants : rotatedQueryVariants;
     for (const queryBase of queryVariantsForSource) {
       if (sourceConfig.source === 'google_images') {
-        const googleResults = await searchGoogleImages(queryBase, preferGoogleImages ? 18 : 12);
+        const googleResults = await searchGoogleImages(queryBase, preferGoogleImages ? 18 : 12, {
+          seed: `${requestSeed}:google:${queryBase}`,
+        });
         for (const item of googleResults) {
           const url = normalizeHttpUrl(String(item?.url || '').trim());
           if (!url) continue;
@@ -1960,29 +2033,38 @@ const collectDundasVisualReferences = async ({
     }
   }
   if (picked.length === 0) {
-    const explicitGoogleFallback = await searchGoogleImages(
+    const explicitGoogleFallbackQueries = shuffleWithSeed([
       'single person selfie portrait looking at camera natural background no text',
-      24
-    );
-    for (const item of explicitGoogleFallback) {
+      'single person upper body portrait direct eye contact natural light no text',
+      'single person head and shoulders selfie front camera no text',
+      'professional person speaking to camera vlog style natural background',
+      normalizedSeed ? `${normalizedSeed} single person selfie portrait no text` : '',
+    ].filter(Boolean), `${requestSeed}:explicit_google_fallback_queries`);
+    for (const fallbackQuery of explicitGoogleFallbackQueries) {
       if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
-      const imageUrl = String(item?.candidatePreviewImageUrl || item?.url || '').trim();
-      if (!imageUrl) continue;
-      const candidate = {
-        ...item,
-        source: 'google_images',
-        title: String(item?.title || 'Google Images emergency reference').trim(),
-        snippet: String(item?.snippet || 'single person selfie portrait').trim(),
-        previewImageUrl: imageUrl,
-        sourceImageUrl: imageUrl,
-        sourcePageUrl: String(item?.sourcePageUrl || item?.url || imageUrl).trim(),
-      };
-      if (!candidatePassesBroadPersonFilter(candidate)) continue;
-      const key = String(candidate?.url || imageUrl).trim().toLowerCase();
-      if (!key || pickedKeys.has(key)) continue;
-      pickedKeys.add(key);
-      picked.push(candidate);
-      pickedBySource.set('google_images', Number(pickedBySource.get('google_images') || 0) + 1);
+      const explicitGoogleFallback = await searchGoogleImages(fallbackQuery, 24, {
+        seed: `${requestSeed}:explicit_google_fallback:${fallbackQuery}`,
+      });
+      for (const item of explicitGoogleFallback) {
+        if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
+        const imageUrl = String(item?.candidatePreviewImageUrl || item?.url || '').trim();
+        if (!imageUrl) continue;
+        const candidate = {
+          ...item,
+          source: 'google_images',
+          title: String(item?.title || 'Google Images emergency reference').trim(),
+          snippet: String(item?.snippet || fallbackQuery).trim(),
+          previewImageUrl: imageUrl,
+          sourceImageUrl: imageUrl,
+          sourcePageUrl: String(item?.sourcePageUrl || item?.url || imageUrl).trim(),
+        };
+        if (!candidatePassesBroadPersonFilter(candidate)) continue;
+        const key = String(candidate?.url || imageUrl).trim().toLowerCase();
+        if (!key || pickedKeys.has(key)) continue;
+        pickedKeys.add(key);
+        picked.push(candidate);
+        pickedBySource.set('google_images', Number(pickedBySource.get('google_images') || 0) + 1);
+      }
     }
   }
   if (picked.length === 0) {
@@ -2018,7 +2100,12 @@ const collectDundasVisualReferences = async ({
     }
   }
   if (picked.length === 0) {
-    for (const imageUrl of DUNDAS_EMERGENCY_REFERENCE_IMAGE_URLS) {
+    const emergencyFallbackImageUrls = selectEmergencyFallbackImageUrls({
+      userId,
+      requestSeed,
+      limit: DUNDAS_MAX_REFERENCE_RESULTS,
+    });
+    for (const imageUrl of emergencyFallbackImageUrls) {
       if (picked.length >= DUNDAS_MAX_REFERENCE_RESULTS) break;
       const normalizedImageUrl = normalizeHttpUrl(imageUrl);
       if (!normalizedImageUrl) continue;
@@ -2134,6 +2221,25 @@ const normalizeImageModelCandidates = () => {
         'imagen-3.0-generate-001',
         'imagen-4.0-generate-001',
         'imagen-4.0-fast-generate-001',
+      ])
+    ),
+  ];
+};
+
+const normalizeReferenceImageModelCandidates = () => {
+  const configured = [
+    process.env.VERTEX_REFERENCE_IMAGE_MODEL_ID,
+    process.env.VERTEX_NANO_BANANA_MODEL_ID,
+    process.env.VERTEX_FIRST_FRAME_MODEL_ID,
+  ]
+    .map((item) => String(item || '').trim())
+    .filter(Boolean);
+  return [
+    ...new Set(
+      configured.concat([
+        'imagen-3.0-capability-001',
+        'imagen-3.0-generate-001',
+        'imagen-3.0-fast-generate-001',
       ])
     ),
   ];
@@ -2470,11 +2576,14 @@ const generateFirstFrameImage = async ({
   referenceImageUri = '',
   referenceImageMimeType = '',
   strictReference = false,
+  forceReferenceImage = false,
   allowRelaxedVariationFallback = true,
   projectId = '',
   location = 'us-central1',
 }) => {
   const built = buildFirstFramePrompt({ prompt, userResponse, previousPlan, templateVariant });
+  const normalizedReferenceImageUri = String(referenceImageUri || '').trim();
+  const mustKeepReferenceImage = Boolean(normalizedReferenceImageUri) && (strictReference || forceReferenceImage);
   const firstFramePrompt = [
     built.promptText,
     strictReference
@@ -2483,6 +2592,9 @@ const generateFirstFrameImage = async ({
           'Preserve subject count (exactly one person), framing, and scene category.',
           'Do not introduce extra people, meetings, or unrelated settings.',
         ].join('\n')
+      : '',
+    mustKeepReferenceImage
+      ? 'Use reference subject [1] as the same person identity and keep framing/background category close.'
       : '',
   ]
     .filter(Boolean)
@@ -2501,21 +2613,34 @@ const generateFirstFrameImage = async ({
     throw new Error('Failed to obtain Google access token for first-frame image generation.');
   }
 
+  const aspectRatio = normalizeFirstFrameAspectRatio(ratio);
+  const normalizedReferenceImageMimeType =
+    String(referenceImageMimeType || '').trim() ||
+    inferImageMimeTypeFromUrl(normalizedReferenceImageUri) ||
+    'image/jpeg';
+  const referenceAsset = mustKeepReferenceImage
+    ? await loadReferenceImageForAnalysis({
+        referenceImageUri: normalizedReferenceImageUri,
+        referenceImageMimeType: normalizedReferenceImageMimeType,
+      })
+    : null;
+  if (mustKeepReferenceImage && !referenceAsset?.buffer?.length) {
+    throw new Error('Reference image is required, but it could not be loaded for strict first-frame generation.');
+  }
+  const referenceInlineBase64 =
+    referenceAsset?.buffer?.length ? referenceAsset.buffer.toString('base64') : '';
+
   const modelCandidates = (() => {
-    const baseCandidates = normalizeImageModelCandidates();
-    if (!strictReference) return baseCandidates;
+    const baseCandidates = mustKeepReferenceImage
+      ? normalizeReferenceImageModelCandidates()
+      : normalizeImageModelCandidates();
+    if (!strictReference && !mustKeepReferenceImage) return baseCandidates;
     return [...baseCandidates].sort((a, b) => {
       const aFast = /fast/i.test(String(a || '')) ? 1 : 0;
       const bFast = /fast/i.test(String(b || '')) ? 1 : 0;
       return aFast - bFast;
     });
   })();
-  const aspectRatio = normalizeFirstFrameAspectRatio(ratio);
-  const normalizedReferenceImageUri = String(referenceImageUri || '').trim();
-  const normalizedReferenceImageMimeType =
-    String(referenceImageMimeType || '').trim() ||
-    inferImageMimeTypeFromUrl(normalizedReferenceImageUri) ||
-    'image/jpeg';
   let lastError = null;
   let sawRetriableFailure = false;
 
@@ -2530,13 +2655,32 @@ const generateFirstFrameImage = async ({
             aspectRatio,
             personGeneration: 'allow_adult',
             safetySetting: 'block_only_high',
+            enhancePrompt: false,
           },
         };
         if (includeReferenceImage && normalizedReferenceImageUri) {
-          requestBody.instances[0].image = {
-            gcsUri: normalizedReferenceImageUri,
-            mimeType: normalizedReferenceImageMimeType,
-          };
+          const shouldUseReferenceImagesApi =
+            mustKeepReferenceImage ||
+            String(modelId || '').toLowerCase().includes('capability');
+          if (shouldUseReferenceImagesApi && referenceInlineBase64) {
+            requestBody.instances[0].referenceImages = [
+              {
+                referenceId: 1,
+                referenceType: 'REFERENCE_TYPE_SUBJECT',
+                referenceImage: {
+                  bytesBase64Encoded: referenceInlineBase64,
+                },
+                subjectImageConfig: {
+                  subjectType: 'SUBJECT_TYPE_PERSON',
+                },
+              },
+            ];
+          } else {
+            requestBody.instances[0].image = {
+              gcsUri: normalizedReferenceImageUri,
+              mimeType: normalizedReferenceImageMimeType,
+            };
+          }
         }
         return requestBody;
       };
@@ -2614,7 +2758,7 @@ const generateFirstFrameImage = async ({
         }
         if (
           normalizedReferenceImageUri &&
-          !strictReference &&
+          !mustKeepReferenceImage &&
           shouldRetryFirstFrameWithoutReference({
             statusCode,
             errorText,
@@ -2704,6 +2848,7 @@ const generateFirstFrameImage = async ({
         referenceImageUri: normalizedReferenceImageUri,
         referenceImageMimeType: normalizedReferenceImageMimeType,
         strictReference: false,
+        forceReferenceImage: true,
         allowRelaxedVariationFallback: false,
         projectId,
         location,
@@ -2714,10 +2859,14 @@ const generateFirstFrameImage = async ({
     }
   }
 
+  const lastErrorMessage = lastError instanceof Error ? lastError.message : String(lastError || 'unknown');
+  if (String(lastErrorMessage || '').startsWith('No valid first-frame image model found. Tried:')) {
+    throw new Error(lastErrorMessage);
+  }
   throw new Error(
     `No valid first-frame image model found. Tried: ${modelCandidates.join(', ')}. ` +
-    `Set VERTEX_FIRST_FRAME_MODEL_ID to an available image model. ` +
-    `Last error: ${lastError instanceof Error ? lastError.message : String(lastError || 'unknown')}`
+    `Set VERTEX_REFERENCE_IMAGE_MODEL_ID (or VERTEX_FIRST_FRAME_MODEL_ID) to an available image model. ` +
+    `Last error: ${lastErrorMessage}`
   );
 };
 
@@ -3033,6 +3182,13 @@ const resolveStripeCheckoutUrls = (req) => {
 const categorizeGenerationError = (error) => {
   const message = error instanceof Error ? error.message : String(error || '');
   const normalized = message.toLowerCase();
+  if (
+    normalized.includes('vertex operation failed (13)') ||
+    (normalized.includes('vertex') && normalized.includes('internal error')) ||
+    normalized.includes('status":"internal"')
+  ) {
+    return { category: 'vertex_internal', retryable: true };
+  }
   if (normalized.includes('no active subscription')) {
     return { category: 'subscription', retryable: false };
   }
@@ -4717,6 +4873,13 @@ app.post('/api/upload-reference-image', requireApiAuth, async (req, res) => {
       res.status(400).send('Invalid image payload');
       return;
     }
+    const normalizedUploadMimeType =
+      normalizeMimeTypeCandidate(String(mimeType || parsed.mimeType || '')) || '';
+    const allowedUploadMimeTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    if (!allowedUploadMimeTypes.has(normalizedUploadMimeType)) {
+      res.status(400).send('Unsupported image format. Use JPG, PNG, or WebP.');
+      return;
+    }
     if (parsed.buffer.length > 8 * 1024 * 1024) {
       res.status(400).send('Image is too large (max 8MB)');
       return;
@@ -4726,13 +4889,15 @@ app.post('/api/upload-reference-image', requireApiAuth, async (req, res) => {
       res.status(500).send('Missing VERTEX_OUTPUT_GCS_URI bucket configuration');
       return;
     }
-    const ext =
-      String(fileName || '').split('.').pop()?.toLowerCase() ||
-      (String(mimeType || parsed.mimeType).includes('png') ? 'png' : 'jpg');
+    const ext = normalizedUploadMimeType.includes('png')
+      ? 'png'
+      : normalizedUploadMimeType.includes('webp')
+        ? 'webp'
+        : 'jpg';
     const objectPath = `reference-images/${userId}/${Date.now()}-${randomUUID()}.${ext}`;
     const file = storage.bucket(bucketName).file(objectPath);
     await file.save(parsed.buffer, {
-      contentType: mimeType || parsed.mimeType || 'image/jpeg',
+      contentType: normalizedUploadMimeType,
       resumable: false,
       metadata: {
         cacheControl: 'private, max-age=31536000, immutable',
@@ -4745,7 +4910,7 @@ app.post('/api/upload-reference-image', requireApiAuth, async (req, res) => {
       gcsUri,
       previewUrl: `${apiBaseUrl}/api/reference-image-file?gcsUri=${encodeURIComponent(gcsUri)}`,
       previewCdnUrl: previewCdnUrl || null,
-      mimeType: mimeType || parsed.mimeType || 'image/jpeg',
+      mimeType: normalizedUploadMimeType,
     });
   } catch (error) {
     console.error('Upload reference image error:', error);

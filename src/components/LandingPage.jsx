@@ -103,18 +103,27 @@ const LandingPage = () => {
                                 </p>
                             </div>
                             <div className="flex-1 p-4 w-full">
-                                <div className="aspect-video w-full rounded-4xl border border-white/10 bg-black/40 p-2 shadow-2xl backdrop-blur-xl">
-                                    <div className="h-full w-full rounded-3xl bg-gradient-to-br from-indigo-500/20 to-cyan-500/20 flex items-center justify-center relative overflow-hidden">
-                                        <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.03)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.03)_1px,transparent_1px)] bg-[size:32px_32px]"></div>
-                                        <div className="absolute top-4 left-4 flex gap-2">
-                                            <div className="w-2.5 h-2.5 rounded-full bg-slate-600"></div>
-                                            <div className="w-2.5 h-2.5 rounded-full bg-slate-600"></div>
-                                        </div>
-                                        <div className="bg-black/60 px-6 py-3 rounded-2xl border border-white/10 backdrop-blur-md">
-                                            <span className="font-mono text-sm text-cyan-300 flex items-center gap-2">
-                                                <div className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></div>
-                                                Generating timeline...
-                                            </span>
+                                <div className="aspect-video w-full rounded-4xl border border-white/10 bg-black/40 p-2 shadow-2xl backdrop-blur-xl group">
+                                    <div className="h-full w-full rounded-3xl bg-gradient-to-br from-indigo-900/40 via-purple-900/20 to-cyan-900/40 flex flex-col items-center justify-center relative overflow-hidden shadow-inner">
+                                        <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.05)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.05)_1px,transparent_1px)] bg-[size:40px_40px] opacity-30"></div>
+
+                                        {/* Floating Video Subject representation */}
+                                        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-32 h-32 bg-cyan-400/20 rounded-full blur-2xl group-hover:scale-150 transition-transform duration-700"></div>
+
+                                        {/* Floating Prompt Input Mockup */}
+                                        <div className="relative z-10 w-3/4 max-w-sm rounded-2xl bg-white/10 border border-white/20 p-3 shadow-2xl backdrop-blur-md transform translate-y-4 group-hover:-translate-y-2 transition-transform duration-500">
+                                            <div className="flex items-center gap-3">
+                                                <div className="w-6 h-6 rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500 flex items-center justify-center">
+                                                    <div className="w-2 h-2 bg-white rounded-full animate-pulse"></div>
+                                                </div>
+                                                <div className="flex-1">
+                                                    <div className="h-2 w-3/4 bg-white/30 rounded-full mb-1.5"></div>
+                                                    <div className="h-2 w-1/2 bg-white/10 rounded-full"></div>
+                                                </div>
+                                                <div className="w-6 h-6 rounded-lg bg-white/10 border border-white/10 flex items-center justify-center">
+                                                    <svg className="w-3 h-3 text-white/70 animate-bounce" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 10l7-7m0 0l7 7m-7-7v18" /></svg>
+                                                </div>
+                                            </div>
                                         </div>
                                     </div>
                                 </div>

@@ -28,14 +28,14 @@ const LandingPage = () => {
     };
 
     return (
-        <div className="relative h-screen w-full snap-y snap-mandatory overflow-y-auto overflow-x-hidden text-white">
+        <div className="relative w-full overflow-x-hidden text-white">
             <VideoBackground />
             <div className="pointer-events-none fixed inset-0 bg-gradient-to-b from-[#040816]/40 via-[#040816]/60 to-[#040816]/80" />
             <div className="pointer-events-none absolute -top-24 left-1/4 h-80 w-80 rounded-full bg-cyan-500/10 blur-3xl" />
             <div className="pointer-events-none absolute top-1/4 right-10 h-96 w-96 rounded-full bg-indigo-500/10 blur-3xl" />
 
             {/* Hero Section */}
-            <div className="relative z-10 mx-auto flex h-screen min-h-screen max-w-6xl snap-start flex-col px-5 pb-10 pt-6 md:px-8">
+            <div className="relative z-10 mx-auto flex min-h-screen max-w-6xl flex-col px-5 pb-10 pt-6 md:px-8">
                 <nav className="flex items-center justify-between px-4 py-3">
                     <button onClick={() => navigate('/')} className="flex items-center gap-2">
                         <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-cyan-400 to-indigo-500" />
@@ -88,73 +88,128 @@ const LandingPage = () => {
                     </section>
                 </main>
 
-                {/* Additional Information Sections Below Hero Container */}
-                <div className="relative z-10 mx-auto flex w-full max-w-4xl flex-col px-4 text-center">
+                {/* Modern Content Grid */}
+                <div className="relative z-10 mx-auto mb-32 mt-[20vh] w-full max-w-6xl px-5 md:px-8">
+                    <div className="flex flex-col gap-32">
 
-                    {/* Intro */}
-                    <section className="flex h-screen snap-center flex-col items-center justify-center">
-                        <h2 className="text-3xl font-semibold tracking-tight md:text-4xl">Intro</h2>
-                        <div className="mt-4 h-1 w-12 rounded bg-gradient-to-r from-cyan-400 to-indigo-500"></div>
-                        <p className="mt-6 text-base leading-relaxed text-slate-300 md:text-lg">
-                            Creating compelling video content shouldn’t require complex tools or hours of editing.
-                            Our AI is designed to simplify the entire creative process, turning your ideas into
-                            dynamic visual experiences in seconds. Whether you’re exploring a new concept,
-                            telling a story, or bringing a moment to life, the platform adapts to your vision
-                            and helps transform it into something engaging and shareable. With intelligent
-                            guidance and powerful creative flexibility, you can focus on the idea while
-                            the AI handles the complexity.
-                        </p>
-                    </section>
+                        {/* Intro Feature */}
+                        <section className="flex flex-col items-center gap-10 md:flex-row md:even:flex-row-reverse">
+                            <div className="flex-1 space-y-5 text-center md:text-left">
+                                <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
+                                    Create at the speed of thought.
+                                </h2>
+                                <p className="text-lg text-slate-400">
+                                    Turn any idea into a dynamic visual experience in seconds. Focus on your vision while our AI handles the complexity.
+                                </p>
+                            </div>
+                            <div className="flex-1 p-4 w-full">
+                                <div className="aspect-video w-full rounded-4xl border border-white/10 bg-black/40 p-2 shadow-2xl backdrop-blur-xl">
+                                    <div className="h-full w-full rounded-3xl bg-gradient-to-br from-indigo-500/20 to-cyan-500/20 flex items-center justify-center relative overflow-hidden">
+                                        <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.03)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.03)_1px,transparent_1px)] bg-[size:32px_32px]"></div>
+                                        <div className="absolute top-4 left-4 flex gap-2">
+                                            <div className="w-2.5 h-2.5 rounded-full bg-slate-600"></div>
+                                            <div className="w-2.5 h-2.5 rounded-full bg-slate-600"></div>
+                                        </div>
+                                        <div className="bg-black/60 px-6 py-3 rounded-2xl border border-white/10 backdrop-blur-md">
+                                            <span className="font-mono text-sm text-cyan-300 flex items-center gap-2">
+                                                <div className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></div>
+                                                Generating timeline...
+                                            </span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </section>
 
-                    {/* Not sure what you're looking for? */}
-                    <section className="flex h-screen snap-center flex-col items-center justify-center">
-                        <h2 className="text-3xl font-semibold tracking-tight md:text-4xl">
-                            Not sure where to start? We’ve got you covered.
-                        </h2>
-                        <div className="mt-4 h-1 w-12 rounded bg-gradient-to-r from-cyan-400 to-indigo-500"></div>
-                        <p className="mt-6 text-base leading-relaxed text-slate-300 md:text-lg">
-                            Our AI begins by asking a few quick questions to understand what you’re trying to create.
-                            Whether you’re making content for social media, marketing, storytelling, or personal projects,
-                            the system analyzes your goals and guides you step-by-step toward generating the perfect video.
-                            Instead of navigating complicated tools, you simply describe what you want—and our AI handles the rest.
-                        </p>
-                    </section>
+                        {/* Feature 2: Questionnaire */}
+                        <section className="flex flex-col items-center gap-10 md:flex-row md:even:flex-row-reverse">
+                            <div className="flex-1 space-y-5 text-center md:text-left">
+                                <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
+                                    Not sure where to start?
+                                </h2>
+                                <p className="text-lg text-slate-400">
+                                    Answer a few quick questions. Our AI analyzes your goals and guides you step-by-step to the perfect video.
+                                </p>
+                            </div>
+                            <div className="flex-1 p-4 w-full relative">
+                                <div className="absolute -left-4 top-10 h-48 w-48 rounded-full bg-indigo-500/20 blur-3xl"></div>
+                                <div className="h-72 w-full rounded-4xl border border-white/10 bg-black/40 p-8 shadow-2xl backdrop-blur-xl flex flex-col justify-between">
+                                    <div className="space-y-4">
+                                        <div className="h-5 w-1/3 rounded-full bg-white/20"></div>
+                                        <div className="h-4 w-1/2 rounded-full bg-white/10"></div>
+                                    </div>
+                                    <div className="space-y-3">
+                                        <div className="h-12 w-full rounded-2xl bg-white/5 border border-white/10 flex items-center px-5 transition hover:bg-white/10"><span className="text-sm text-white/70">For social media</span></div>
+                                        <div className="h-12 w-full rounded-2xl bg-indigo-500/20 border border-indigo-500/50 flex items-center px-5 transition shadow-[0_0_20px_rgba(99,102,241,0.1)]"><span className="text-sm text-indigo-200">For marketing & storytelling</span></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </section>
 
-                    {/* What matters to you, brought to life */}
-                    <section className="flex h-screen snap-center flex-col items-center justify-center">
-                        <h2 className="text-3xl font-semibold tracking-tight md:text-4xl">
-                            Turn what matters to you into a powerful video.
-                        </h2>
-                        <div className="mt-4 h-1 w-12 rounded bg-gradient-to-r from-cyan-400 to-indigo-500"></div>
-                        <p className="mt-6 text-base leading-relaxed text-slate-300 md:text-lg">
-                            Start with something simple: upload a photo or a video that inspires your idea.
-                            From there, our AI transforms your input into a fully generated video experience.
-                            Using advanced generation technology, it expands your content with motion, effects,
-                            and storytelling elements to bring your vision to life in ways that would normally take
-                            hours of editing.
-                        </p>
-                    </section>
+                        {/* Feature 3: Image to Video */}
+                        <section className="flex flex-col items-center gap-10 md:flex-row md:even:flex-row-reverse">
+                            <div className="flex-1 space-y-5 text-center md:text-left">
+                                <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
+                                    Breathe life into your photos.
+                                </h2>
+                                <p className="text-lg text-slate-400">
+                                    Upload an image and let advanced generation technology expand it with stunning motion and cinematic effects.
+                                </p>
+                            </div>
+                            <div className="flex-1 p-4 w-full flex gap-4">
+                                <div className="h-64 flex-1 rounded-4xl bg-gradient-to-t from-[#0b1529] to-slate-800 border border-white/10 overflow-hidden relative group shadow-2xl">
+                                    <div className="absolute inset-0 flex items-center justify-center opacity-30">
+                                        <svg className="w-12 h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+                                    </div>
+                                    <div className="absolute inset-x-0 bottom-0 p-4 bg-black/60 backdrop-blur-md translate-y-full group-hover:translate-y-0 transition-transform duration-300">
+                                        <p className="text-xs font-medium text-white/90">Source Image</p>
+                                    </div>
+                                </div>
+                                <div className="h-64 flex-1 rounded-4xl bg-gradient-to-bl from-cyan-900/50 to-indigo-950/50 border border-white/10 flex items-center justify-center relative shadow-[0_0_40px_rgba(34,211,238,0.1)] overflow-hidden">
+                                    <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/5 to-transparent -translate-x-full animate-[shimmer_2s_infinite]"></div>
+                                    <div className="w-10 h-10 rounded-full border-t-2 border-r-2 border-cyan-400 animate-spin"></div>
+                                </div>
+                            </div>
+                        </section>
 
-                    {/* Don't just dream it, control it */}
-                    <section className="flex h-screen snap-center flex-col items-center justify-center">
-                        <h2 className="text-3xl font-semibold tracking-tight md:text-4xl">
-                            Don’t just imagine it—create it your way.
-                        </h2>
-                        <div className="mt-4 h-1 w-12 rounded bg-gradient-to-r from-cyan-400 to-indigo-500"></div>
-                        <p className="mt-6 text-base leading-relaxed text-slate-300 md:text-lg">
-                            With our highly customizable interface, you stay in control of every detail. Adjust the video
-                            length, resolution, style, and purpose to match exactly what you need—whether it’s a quick
-                            social clip, a polished marketing video, or a longer cinematic piece. Our tools give you the
-                            flexibility to shape the final result while the AI handles the heavy lifting behind the scenes.
-                        </p>
-                    </section>
+                        {/* Feature 4: Control */}
+                        <section className="flex flex-col items-center gap-10 md:flex-row md:even:flex-row-reverse">
+                            <div className="flex-1 space-y-5 text-center md:text-left">
+                                <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
+                                    Imagine it. Control it.
+                                </h2>
+                                <p className="text-lg text-slate-400">
+                                    Stay in control of length, resolution, and style. Our intuitive tools give you layout flexibility while the AI handles the heavy lifting.
+                                </p>
+                            </div>
+                            <div className="flex-1 p-4 w-full">
+                                <div className="w-full rounded-4xl border border-white/10 bg-[#0b1529]/60 p-8 shadow-2xl backdrop-blur-xl">
+                                    <div className="flex justify-between items-center mb-8">
+                                        <span className="text-base font-medium text-white/90">Generation Settings</span>
+                                        <div className="w-10 h-5 rounded-full bg-gradient-to-r from-cyan-500 to-indigo-500 flex justify-end p-0.5 shadow-inner"><div className="w-4 h-4 rounded-full bg-white shadow-sm"></div></div>
+                                    </div>
+                                    <div className="space-y-6">
+                                        <div>
+                                            <div className="flex justify-between text-sm text-slate-400 mb-3"><span>Resolution</span><span className="text-cyan-300 font-mono">4K UHD</span></div>
+                                            <div className="h-2 w-full bg-black/40 rounded-full overflow-hidden border border-white/5"><div className="w-3/4 h-full bg-gradient-to-r from-indigo-500 to-cyan-400 rounded-full relative"><div className="absolute right-0 top-0 bottom-0 w-4 bg-white/30 blur-sm"></div></div></div>
+                                        </div>
+                                        <div>
+                                            <div className="flex justify-between text-sm text-slate-400 mb-3"><span>Duration</span><span className="text-cyan-300 font-mono">16s</span></div>
+                                            <div className="h-2 w-full bg-black/40 rounded-full overflow-hidden border border-white/5"><div className="w-1/2 h-full bg-gradient-to-r from-indigo-500 to-cyan-400 rounded-full relative"><div className="absolute right-0 top-0 bottom-0 w-4 bg-white/30 blur-sm"></div></div></div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </section>
+
+                    </div>
                 </div>
 
-                <div className="relative z-10 mx-auto flex w-full max-w-4xl snap-end flex-col justify-end pb-6 pt-12 text-center text-sm text-slate-400">
+                <div className="relative z-10 mx-auto flex w-full max-w-4xl flex-col justify-end pb-8 pt-12 text-center text-sm text-slate-400">
                     <div>
-                        <button onClick={() => navigate('/terms')} className="transition hover:text-white">Terms</button>
+                        <button onClick={() => navigate('/terms', { state: { fromLandingPage: true } })} className="transition hover:text-white">Terms</button>
                         <span className="mx-2">•</span>
-                        <button onClick={() => navigate('/privacy')} className="transition hover:text-white">Privacy</button>
+                        <button onClick={() => navigate('/privacy', { state: { fromLandingPage: true } })} className="transition hover:text-white">Privacy</button>
                     </div>
                 </div>
             </div>

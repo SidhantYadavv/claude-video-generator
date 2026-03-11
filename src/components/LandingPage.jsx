@@ -28,14 +28,14 @@ const LandingPage = () => {
     };
 
     return (
-        <div className="relative w-full overflow-x-hidden text-white">
+        <div className="relative h-screen w-full snap-y snap-mandatory overflow-y-auto overflow-x-hidden text-white">
             <VideoBackground />
             <div className="pointer-events-none fixed inset-0 bg-gradient-to-b from-[#040816]/40 via-[#040816]/60 to-[#040816]/80" />
             <div className="pointer-events-none absolute -top-24 left-1/4 h-80 w-80 rounded-full bg-cyan-500/10 blur-3xl" />
             <div className="pointer-events-none absolute top-1/4 right-10 h-96 w-96 rounded-full bg-indigo-500/10 blur-3xl" />
 
             {/* Hero Section */}
-            <div className="relative z-10 mx-auto flex min-h-screen max-w-6xl flex-col px-5 pb-10 pt-6 md:px-8">
+            <div className="relative z-10 mx-auto flex h-screen min-h-screen max-w-6xl snap-start flex-col px-5 pb-10 pt-6 md:px-8">
                 <nav className="flex items-center justify-between px-4 py-3">
                     <button onClick={() => navigate('/')} className="flex items-center gap-2">
                         <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-cyan-400 to-indigo-500" />
@@ -89,11 +89,11 @@ const LandingPage = () => {
                 </main>
 
                 {/* Modern Content Grid */}
-                <div className="relative z-10 mx-auto mb-32 mt-[20vh] w-full max-w-6xl px-5 md:px-8">
-                    <div className="flex flex-col gap-32">
+                <div className="relative z-10 mx-auto w-full max-w-6xl px-5 md:px-8">
+                    <div className="flex flex-col">
 
                         {/* Intro Feature */}
-                        <section className="flex flex-col items-center gap-10 md:flex-row md:even:flex-row-reverse">
+                        <section className="flex h-screen snap-center flex-col items-center justify-center gap-10 md:flex-row md:even:flex-row-reverse">
                             <div className="flex-1 space-y-5 text-center md:text-left">
                                 <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
                                     Create at the speed of thought.
@@ -122,7 +122,7 @@ const LandingPage = () => {
                         </section>
 
                         {/* Feature 2: Questionnaire */}
-                        <section className="flex flex-col items-center gap-10 md:flex-row md:even:flex-row-reverse">
+                        <section className="flex h-screen snap-center flex-col items-center justify-center gap-10 md:flex-row md:even:flex-row-reverse">
                             <div className="flex-1 space-y-5 text-center md:text-left">
                                 <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
                                     Not sure where to start?
@@ -147,7 +147,7 @@ const LandingPage = () => {
                         </section>
 
                         {/* Feature 3: Image to Video */}
-                        <section className="flex flex-col items-center gap-10 md:flex-row md:even:flex-row-reverse">
+                        <section className="flex h-screen snap-center flex-col items-center justify-center gap-10 md:flex-row md:even:flex-row-reverse">
                             <div className="flex-1 space-y-5 text-center md:text-left">
                                 <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
                                     Breathe life into your photos.
@@ -173,7 +173,7 @@ const LandingPage = () => {
                         </section>
 
                         {/* Feature 4: Control */}
-                        <section className="flex flex-col items-center gap-10 md:flex-row md:even:flex-row-reverse">
+                        <section className="flex h-screen snap-center flex-col items-center justify-center gap-10 md:flex-row md:even:flex-row-reverse">
                             <div className="flex-1 space-y-5 text-center md:text-left">
                                 <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
                                     Imagine it. Control it.
@@ -205,7 +205,7 @@ const LandingPage = () => {
                     </div>
                 </div>
 
-                <div className="relative z-10 mx-auto flex w-full max-w-4xl flex-col justify-end pb-8 pt-12 text-center text-sm text-slate-400">
+                <div className="relative z-10 mx-auto flex h-[30vh] w-full max-w-4xl snap-end flex-col justify-end pb-8 text-center text-sm text-slate-400">
                     <div>
                         <button onClick={() => navigate('/terms', { state: { fromLandingPage: true } })} className="transition hover:text-white">Terms</button>
                         <span className="mx-2">•</span>

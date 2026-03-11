@@ -142,7 +142,7 @@ const LandingPage = () => {
                             </div>
                             <div className="flex-1 p-4 w-full relative">
                                 <div className="absolute -left-4 top-10 h-48 w-48 rounded-full bg-indigo-500/20 blur-3xl"></div>
-                                <div className="h-72 w-full rounded-4xl border border-white/10 bg-black/40 p-8 shadow-2xl backdrop-blur-xl flex flex-col justify-between">
+                                <div className="h-72 w-full rounded-[2.5rem] border border-white/10 bg-black/40 p-8 shadow-2xl backdrop-blur-xl flex flex-col justify-between overflow-hidden">
                                     <div className="space-y-4">
                                         <div className="h-5 w-1/3 rounded-full bg-white/20"></div>
                                         <div className="h-4 w-1/2 rounded-full bg-white/10"></div>
@@ -165,18 +165,43 @@ const LandingPage = () => {
                                     Upload an image and let advanced generation technology expand it with stunning motion and cinematic effects.
                                 </p>
                             </div>
-                            <div className="flex-1 p-4 w-full flex gap-4">
-                                <div className="h-64 flex-1 rounded-4xl bg-gradient-to-t from-[#0b1529] to-slate-800 border border-white/10 overflow-hidden relative group shadow-2xl">
-                                    <div className="absolute inset-0 flex items-center justify-center opacity-30">
-                                        <svg className="w-12 h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+                            <div className="flex-1 p-4 w-full h-[300px] flex gap-4 relative">
+                                {/* Base container with smooth rounded corners */}
+                                <div className="absolute inset-4 rounded-[2.5rem] bg-gradient-to-br from-[#0b1529] to-slate-900 border border-white/10 overflow-hidden shadow-2xl group flex items-center justify-center cursor-pointer">
+
+                                    {/* Abstract Grid Background */}
+                                    <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.02)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.02)_1px,transparent_1px)] bg-[size:16px_16px]"></div>
+
+                                    {/* The "Image" that transforms into "Video" */}
+                                    <div className="relative w-40 h-40 bg-gradient-to-tr from-indigo-500/40 to-cyan-500/40 rounded-3xl border border-white/20 shadow-lg group-hover:w-[90%] group-hover:h-[80%] transition-all duration-1000 ease-in-out flex flex-col items-center justify-center overflow-hidden">
+
+                                        {/* Mock Image Content (fades out on hover) */}
+                                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 group-hover:opacity-0 transition-opacity duration-300 delay-100">
+                                            <svg className="w-10 h-10 text-white/50" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+                                            <span className="text-xs text-white/50 font-medium">Source.jpg</span>
+                                        </div>
+
+                                        {/* "Video" scanning effect and content (fades in on hover) */}
+                                        <div className="absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-700 delay-300">
+                                            <div className="absolute inset-0 bg-gradient-to-br from-indigo-900/60 to-cyan-900/60"></div>
+
+                                            {/* Scanning Line Animation */}
+                                            <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-transparent via-cyan-400 to-transparent shadow-[0_0_15px_rgba(34,211,238,0.8)] opacity-0 group-hover:opacity-100 group-hover:animate-[pulse_1.5s_ease-in-out_infinite]"></div>
+
+                                            {/* Mock Video Elements */}
+                                            <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between">
+                                                <div className="flex gap-2">
+                                                    <div className="w-8 h-8 rounded-full bg-white/20 backdrop-blur-md flex items-center justify-center border border-white/10">
+                                                        <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse"></div>
+                                                    </div>
+                                                </div>
+                                                <div className="h-1.5 w-1/3 bg-white/20 rounded-full overflow-hidden">
+                                                    <div className="h-full bg-cyan-400 w-full animate-pulse"></div>
+                                                </div>
+                                            </div>
+                                        </div>
                                     </div>
-                                    <div className="absolute inset-x-0 bottom-0 p-4 bg-black/60 backdrop-blur-md translate-y-full group-hover:translate-y-0 transition-transform duration-300">
-                                        <p className="text-xs font-medium text-white/90">Source Image</p>
-                                    </div>
-                                </div>
-                                <div className="h-64 flex-1 rounded-4xl bg-gradient-to-bl from-cyan-900/50 to-indigo-950/50 border border-white/10 flex items-center justify-center relative shadow-[0_0_40px_rgba(34,211,238,0.1)] overflow-hidden">
-                                    <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/5 to-transparent -translate-x-full animate-[shimmer_2s_infinite]"></div>
-                                    <div className="w-10 h-10 rounded-full border-t-2 border-r-2 border-cyan-400 animate-spin"></div>
+
                                 </div>
                             </div>
                         </section>
@@ -192,7 +217,7 @@ const LandingPage = () => {
                                 </p>
                             </div>
                             <div className="flex-1 p-4 w-full">
-                                <div className="w-full rounded-4xl border border-white/10 bg-[#0b1529]/60 p-8 shadow-2xl backdrop-blur-xl">
+                                <div className="w-full rounded-[2.5rem] border border-white/10 bg-[#0b1529]/60 p-8 shadow-2xl backdrop-blur-xl overflow-hidden">
                                     <div className="flex justify-between items-center mb-8">
                                         <span className="text-base font-medium text-white/90">Generation Settings</span>
                                         <div className="w-10 h-5 rounded-full bg-gradient-to-r from-cyan-500 to-indigo-500 flex justify-end p-0.5 shadow-inner"><div className="w-4 h-4 rounded-full bg-white shadow-sm"></div></div>

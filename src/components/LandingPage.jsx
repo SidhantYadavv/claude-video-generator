@@ -19,6 +19,8 @@ const LandingPage = () => {
     const section1Ref = useRef(null);
     const promptTextRef = useRef(null);
     const scrollVideoRef = useRef(null);
+    const promptInputContainerRef = useRef(null);
+    const mainCardRef = useRef(null);
 
     const handleMainScroll = (e) => {
         if (!section1Ref.current) return;
@@ -52,11 +54,25 @@ const LandingPage = () => {
                 if (scrollVideoRef.current.paused) {
                     scrollVideoRef.current.play().catch(() => { });
                 }
+
+                if (promptInputContainerRef.current) {
+                    promptInputContainerRef.current.style.transform = 'translateY(80px) scale(0.9)';
+                }
+                if (mainCardRef.current) {
+                    mainCardRef.current.style.transform = 'scale(1.02)';
+                }
             } else {
                 scrollVideoRef.current.style.opacity = '0';
                 scrollVideoRef.current.style.transform = 'scale(0.95)';
                 if (!scrollVideoRef.current.paused) {
                     scrollVideoRef.current.pause();
+                }
+
+                if (promptInputContainerRef.current) {
+                    promptInputContainerRef.current.style.transform = 'translateY(16px) scale(1)';
+                }
+                if (mainCardRef.current) {
+                    mainCardRef.current.style.transform = 'scale(1)';
                 }
             }
         }
@@ -176,14 +192,14 @@ const LandingPage = () => {
                                     </p>
                                 </div>
                                 <div className="flex-1 p-4 w-full">
-                                    <div className="aspect-video w-full rounded-[2.5rem] border border-white/10 bg-gradient-to-br from-indigo-900/40 via-purple-900/20 to-cyan-900/40 flex flex-col items-center justify-center relative overflow-hidden shadow-2xl backdrop-blur-xl group">
+                                    <div ref={mainCardRef} className="aspect-video w-full rounded-[2.5rem] border border-white/10 bg-gradient-to-br from-indigo-900/40 via-purple-900/20 to-cyan-900/40 flex flex-col items-center justify-center relative overflow-hidden shadow-2xl backdrop-blur-xl group transition-transform duration-700 ease-out">
                                         <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.05)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.05)_1px,transparent_1px)] bg-[size:40px_40px] opacity-30"></div>
 
                                         {/* Floating Video Subject representation */}
                                         <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-32 h-32 bg-cyan-400/20 rounded-full blur-2xl group-hover:scale-150 transition-transform duration-700"></div>
 
                                         {/* Floating Prompt Input Mockup */}
-                                        <div className="relative z-20 w-3/4 max-w-sm rounded-2xl bg-white/10 border border-white/20 p-3 shadow-2xl backdrop-blur-md transform transition-transform duration-500">
+                                        <div ref={promptInputContainerRef} className="relative z-20 w-3/4 max-w-sm rounded-2xl bg-white/10 border border-white/20 p-3 shadow-2xl backdrop-blur-md transform translate-y-4 transition-all duration-700 ease-out">
                                             <div className="flex items-center gap-3">
                                                 <div className="w-6 h-6 rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500 flex items-center justify-center">
                                                     <div className="w-2 h-2 bg-white rounded-full animate-pulse"></div>

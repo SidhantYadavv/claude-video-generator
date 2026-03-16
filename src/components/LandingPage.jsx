@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import VideoBackground from './VideoBackground';
 
@@ -12,6 +12,7 @@ const suggestedPrompts = [
 const LandingPage = () => {
     const navigate = useNavigate();
     const [prompt, setPrompt] = useState('');
+    const videoRef = useRef(null);
     const rotatingPlaceholder = useMemo(
         () => suggestedPrompts[Math.floor(Math.random() * suggestedPrompts.length)],
         []
@@ -165,7 +166,11 @@ const LandingPage = () => {
                             </div>
                             <div className="flex-1 p-4 w-full h-[300px] flex gap-4 relative">
                                 {/* Base container with smooth rounded corners */}
-                                <div className="absolute inset-4 rounded-[2.5rem] bg-gradient-to-br from-[#0b1529] to-slate-900 border border-white/10 overflow-hidden shadow-2xl group flex items-center justify-center cursor-pointer">
+                                <div
+                                    className="absolute inset-4 rounded-[2.5rem] bg-gradient-to-br from-[#0b1529] to-slate-900 border border-white/10 overflow-hidden shadow-2xl group flex items-center justify-center cursor-pointer"
+                                    onMouseEnter={() => videoRef.current && videoRef.current.play()}
+                                    onMouseLeave={() => videoRef.current && videoRef.current.pause()}
+                                >
 
                                     {/* Abstract Grid Background */}
                                     <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.02)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.02)_1px,transparent_1px)] bg-[size:16px_16px]"></div>
@@ -173,9 +178,12 @@ const LandingPage = () => {
                                     {/* The "Image" that transforms into "Video" */}
                                     <div className="relative w-40 h-40 bg-gradient-to-tr from-indigo-500/40 to-cyan-500/40 rounded-3xl border border-white/20 shadow-lg group-hover:w-[90%] group-hover:h-[80%] transition-all duration-1000 ease-in-out flex flex-col items-center justify-center overflow-hidden">
 
-                                        <img
-                                            src="https://images.unsplash.com/photo-1544829099-b14ef9ec8c6c?q=80&w=1000&auto=format&fit=crop"
-                                            alt="Lamborghini"
+                                        <video
+                                            ref={videoRef}
+                                            src="/48a92250-ec9f-4052-b26f-f4feb50d129e.mp4"
+                                            muted
+                                            loop
+                                            playsInline
                                             className="absolute inset-0 w-full h-full object-cover rounded-3xl transition-all duration-[1.5s] ease-[cubic-bezier(0.25,1,0.5,1)] group-hover:scale-110 group-hover:translate-x-4 mix-blend-overlay group-hover:mix-blend-normal opacity-70 group-hover:opacity-100"
                                         />
 

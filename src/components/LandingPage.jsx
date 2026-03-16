@@ -56,10 +56,10 @@ const LandingPage = () => {
                 }
 
                 if (promptInputContainerRef.current) {
-                    promptInputContainerRef.current.style.transform = 'translateY(80px) scale(0.9)';
+                    promptInputContainerRef.current.style.transform = 'translateY(120px) scale(0.9)';
                 }
                 if (mainCardRef.current) {
-                    mainCardRef.current.style.transform = 'scale(1.02)';
+                    mainCardRef.current.style.transform = 'scale(1.08)';
                 }
             } else {
                 scrollVideoRef.current.style.opacity = '0';
@@ -191,8 +191,8 @@ const LandingPage = () => {
                                         Turn any idea into a dynamic visual experience in seconds. Focus on your vision while our AI handles the complexity.
                                     </p>
                                 </div>
-                                <div className="flex-1 p-4 w-full">
-                                    <div ref={mainCardRef} className="aspect-video w-full rounded-[2.5rem] border border-white/10 bg-gradient-to-br from-indigo-900/40 via-purple-900/20 to-cyan-900/40 flex flex-col items-center justify-center relative overflow-hidden shadow-2xl backdrop-blur-xl group transition-transform duration-700 ease-out">
+                                <div className="flex-[1.3] lg:flex-[1.5] p-4 w-full">
+                                    <div ref={mainCardRef} className="aspect-video w-full min-h-[350px] lg:min-h-[450px] rounded-[2.5rem] border border-white/10 bg-gradient-to-br from-indigo-900/40 via-purple-900/20 to-cyan-900/40 flex flex-col items-center justify-center relative overflow-hidden shadow-2xl backdrop-blur-xl group transition-transform duration-700 ease-out">
                                         <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.05)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.05)_1px,transparent_1px)] bg-[size:40px_40px] opacity-30"></div>
 
                                         {/* Floating Video Subject representation */}

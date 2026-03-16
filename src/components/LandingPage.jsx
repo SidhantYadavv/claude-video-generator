@@ -227,9 +227,10 @@ const LandingPage = () => {
                         <p className="mt-5 text-xs text-slate-400">Tip: press Enter to start quickly.</p>
                     </section>
                 </main>
+            </div>
 
-                {/* Modern Content Grid */}
-                <div className="relative z-10 mx-auto w-full max-w-6xl px-5 md:px-8">
+            {/* Modern Content Grid */}
+            <div className="relative z-10 mx-auto w-full max-w-6xl px-5 md:px-8">
                     <div className="flex flex-col">
 
                         {/* Intro Feature */}
@@ -243,8 +244,8 @@ const LandingPage = () => {
                                         Turn any idea into a dynamic visual experience in seconds. Focus on your vision while our AI handles the complexity.
                                     </p>
                                 </div>
-                                <div className="flex-[1.3] lg:flex-[1.5] p-4 w-full relative z-0 mt-32 md:mt-0">
-                                    <div ref={mainCardRef} className="aspect-video w-full min-h-[300px] lg:min-h-[400px] rounded-[2.5rem] border border-white/10 bg-gradient-to-br from-indigo-900/40 via-purple-900/20 to-cyan-900/40 flex flex-col items-center justify-center relative overflow-hidden shadow-2xl backdrop-blur-xl group transition-transform duration-700 ease-out [mask-image:-webkit-radial-gradient(white,black)] scale-90 md:scale-100">
+                                <div className="flex-1 p-4 w-full relative z-0 mt-20 md:mt-0">
+                                    <div ref={mainCardRef} className="aspect-video w-full rounded-[2.5rem] border border-white/10 bg-gradient-to-br from-indigo-900/40 via-purple-900/20 to-cyan-900/40 flex flex-col items-center justify-center relative overflow-hidden shadow-2xl backdrop-blur-xl group transition-transform duration-700 ease-out [mask-image:-webkit-radial-gradient(white,black)] scale-[0.85] md:scale-90">
                                         <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.05)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.05)_1px,transparent_1px)] bg-[size:40px_40px] opacity-30"></div>
 
                                         {/* Floating Video Subject representation */}
@@ -441,16 +442,16 @@ const LandingPage = () => {
 
                     </div>
                 </div>
+            </div>
 
-                <div className="relative z-10 mx-auto flex h-[30vh] w-full max-w-4xl snap-end flex-col justify-end pb-8 text-center text-sm text-slate-400">
-                    <div>
-                        <button onClick={() => navigate('/terms', { state: { fromLandingPage: true } })} className="transition hover:text-white">Terms</button>
-                        <span className="mx-2">•</span>
-                        <button onClick={() => navigate('/privacy', { state: { fromLandingPage: true } })} className="transition hover:text-white">Privacy</button>
-                    </div>
+            <div className="relative z-10 mx-auto flex h-[30vh] w-full max-w-4xl snap-end flex-col justify-end pb-8 text-center text-sm text-slate-400">
+                <div>
+                    <button onClick={() => navigate('/terms', { state: { fromLandingPage: true } })} className="transition hover:text-white">Terms</button>
+                    <span className="mx-2">•</span>
+                    <button onClick={() => navigate('/privacy', { state: { fromLandingPage: true } })} className="transition hover:text-white">Privacy</button>
                 </div>
             </div>
-        </div>
+        </div >
     );
 };
 

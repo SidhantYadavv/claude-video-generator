@@ -13,6 +13,17 @@ const LandingPage = () => {
     const navigate = useNavigate();
     const [prompt, setPrompt] = useState('');
     const videoRef = useRef(null);
+
+    const [autoEnhance, setAutoEnhance] = useState(true);
+    const [resolution, setResolution] = useState(75); // 0-100
+    const [duration, setDuration] = useState(16); // 1-60 seconds
+
+    const getResolutionLabel = (val) => {
+        if (val < 25) return '720p HD';
+        if (val < 50) return '1080p FHD';
+        if (val < 80) return '4K UHD';
+        return '8K RAW';
+    };
     const rotatingPlaceholder = useMemo(
         () => suggestedPrompts[Math.floor(Math.random() * suggestedPrompts.length)],
         []
@@ -229,17 +240,56 @@ const LandingPage = () => {
                             <div className="flex-1 p-4 w-full">
                                 <div className="w-full rounded-[2.5rem] border border-white/10 bg-[#0b1529]/60 p-8 shadow-2xl backdrop-blur-xl overflow-hidden">
                                     <div className="flex justify-between items-center mb-8">
-                                        <span className="text-base font-medium text-white/90">Generation Settings</span>
-                                        <div className="w-10 h-5 rounded-full bg-gradient-to-r from-cyan-500 to-indigo-500 flex justify-end p-0.5 shadow-inner"><div className="w-4 h-4 rounded-full bg-white shadow-sm"></div></div>
+                                        <span className="text-base font-medium text-white/90">Auto-Enhance</span>
+                                        <div
+                                            onClick={() => setAutoEnhance(!autoEnhance)}
+                                            className={`w-10 h-5 rounded-full flex p-0.5 shadow-inner cursor-pointer transition-all duration-300 ${autoEnhance ? 'bg-gradient-to-r from-cyan-500 to-indigo-500 justify-end' : 'bg-white/20 justify-start'}`}
+                                        >
+                                            <div className="w-4 h-4 rounded-full bg-white shadow-sm"></div>
+                                        </div>
                                     </div>
                                     <div className="space-y-6">
                                         <div>
-                                            <div className="flex justify-between text-sm text-slate-400 mb-3"><span>Resolution</span><span className="text-cyan-300 font-mono">4K UHD</span></div>
-                                            <div className="h-2 w-full bg-black/40 rounded-full overflow-hidden border border-white/5"><div className="w-3/4 h-full bg-gradient-to-r from-indigo-500 to-cyan-400 rounded-full relative"><div className="absolute right-0 top-0 bottom-0 w-4 bg-white/30 blur-sm"></div></div></div>
+                                            <div className="flex justify-between text-sm text-slate-400 mb-3"><span>Resolution</span><span className="text-cyan-300 font-mono">{getResolutionLabel(resolution)}</span></div>
+                                            <div className="relative h-2 w-full bg-black/40 rounded-full border border-white/5">
+                                                {/* Visual Track */}
+                                                <div
+                                                    className="absolute left-0 top-0 h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400 pointer-events-none transition-all duration-150"
+                                                    style={{ width: `${resolution}%` }}
+                                                >
+                                                    <div className="absolute right-0 top-0 bottom-0 w-4 bg-white/30 blur-sm"></div>
+                                                </div>
+                                                {/* Invisible Native Input */}
+                                                <input
+                                                    type="range"
+                                                    min="0"
+                                                    max="100"
+                                                    value={resolution}
+                                                    onChange={(e) => setResolution(e.target.value)}
+                                                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                                                />
+                                            </div>
                                         </div>
                                         <div>
-                                            <div className="flex justify-between text-sm text-slate-400 mb-3"><span>Duration</span><span className="text-cyan-300 font-mono">16s</span></div>
-                                            <div className="h-2 w-full bg-black/40 rounded-full overflow-hidden border border-white/5"><div className="w-1/2 h-full bg-gradient-to-r from-indigo-500 to-cyan-400 rounded-full relative"><div className="absolute right-0 top-0 bottom-0 w-4 bg-white/30 blur-sm"></div></div></div>
+                                            <div className="flex justify-between text-sm text-slate-400 mb-3"><span>Duration</span><span className="text-cyan-300 font-mono">{duration}s</span></div>
+                                            <div className="relative h-2 w-full bg-black/40 rounded-full border border-white/5">
+                                                {/* Visual Track */}
+                                                <div
+                                                    className="absolute left-0 top-0 h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400 pointer-events-none transition-all duration-150"
+                                                    style={{ width: `${(duration / 60) * 100}%` }}
+                                                >
+                                                    <div className="absolute right-0 top-0 bottom-0 w-4 bg-white/30 blur-sm"></div>
+                                                </div>
+                                                {/* Invisible Native Input */}
+                                                <input
+                                                    type="range"
+                                                    min="1"
+                                                    max="60"
+                                                    value={duration}
+                                                    onChange={(e) => setDuration(e.target.value)}
+                                                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                                                />
+                                            </div>
                                         </div>
                                     </div>
                                 </div>

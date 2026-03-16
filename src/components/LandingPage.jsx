@@ -16,11 +16,14 @@ const LandingPage = () => {
 
     // Scroll animation refs
     const mainScrollRef = useRef(null);
-    const section1Ref = useRef(null);
     const promptTextRef = useRef(null);
     const scrollVideoRef = useRef(null);
     const promptInputContainerRef = useRef(null);
     const mainCardRef = useRef(null);
+
+    // Add refs for Section 3 scrolling animation
+    const section3Ref = useRef(null);
+    const section3ExpandRef = useRef(null);
 
     const handleMainScroll = (e) => {
         if (!section1Ref.current) return;
@@ -73,6 +76,54 @@ const LandingPage = () => {
                 }
                 if (mainCardRef.current) {
                     mainCardRef.current.style.transform = 'scale(1)';
+                }
+            }
+        }
+
+        // Section 3 Animation logic
+        if (section3Ref.current) {
+            const s3Top = section3Ref.current.offsetTop;
+            const s3Height = section3Ref.current.offsetHeight;
+            const scrollableDist3 = s3Height - clientHeight;
+
+            let progress3 = 0;
+            if (scrollableDist3 > 0) {
+                if (scrollY >= s3Top && scrollY <= s3Top + scrollableDist3) {
+                    progress3 = (scrollY - s3Top) / scrollableDist3;
+                } else if (scrollY > s3Top + scrollableDist3) {
+                    progress3 = 1;
+                }
+            }
+
+            if (section3ExpandRef.current) {
+                // Expanding the inner box logic
+                const newWidth = 40 + (progress3 * 50); // goes from 40% to 90%
+                const newHeight = 40 + (progress3 * 40); // goes from 40% to 80%
+                section3ExpandRef.current.style.width = `${progress3 > 0 ? newWidth : 40}%`; // Fallback to 40% min if not scrolling yet
+                section3ExpandRef.current.style.height = `${progress3 > 0 ? newHeight : 40}%`;
+
+                // Max sizes as pixels if progress hasn't started
+                if (progress3 === 0) {
+                    section3ExpandRef.current.style.width = '160px'; // w-40
+                    section3ExpandRef.current.style.height = '160px'; // h-40
+                }
+            }
+
+            if (videoRef.current) {
+                if (progress3 > 0.1) {
+                    videoRef.current.style.opacity = '1';
+                    videoRef.current.style.mixBlendMode = 'normal';
+                    videoRef.current.style.transform = 'scale(1.1) translateX(16px)';
+                    if (videoRef.current.paused) {
+                        videoRef.current.play().catch(() => { });
+                    }
+                } else {
+                    videoRef.current.style.opacity = '0.7';
+                    videoRef.current.style.mixBlendMode = 'overlay';
+                    videoRef.current.style.transform = 'scale(1) translateX(0)';
+                    if (!videoRef.current.paused) {
+                        videoRef.current.pause();
+                    }
                 }
             }
         }
@@ -191,8 +242,8 @@ const LandingPage = () => {
                                         Turn any idea into a dynamic visual experience in seconds. Focus on your vision while our AI handles the complexity.
                                     </p>
                                 </div>
-                                <div className="flex-[1.3] lg:flex-[1.5] p-4 w-full relative z-0">
-                                    <div ref={mainCardRef} className="aspect-video w-full min-h-[350px] lg:min-h-[450px] rounded-[2.5rem] border border-white/10 bg-gradient-to-br from-indigo-900/40 via-purple-900/20 to-cyan-900/40 flex flex-col items-center justify-center relative overflow-hidden shadow-2xl backdrop-blur-xl group transition-transform duration-700 ease-out [mask-image:-webkit-radial-gradient(white,black)]">
+                                <div className="flex-[1.3] lg:flex-[1.5] p-4 w-full relative z-0 mt-32 md:mt-0">
+                                    <div ref={mainCardRef} className="aspect-video w-full min-h-[300px] lg:min-h-[400px] rounded-[2.5rem] border border-white/10 bg-gradient-to-br from-indigo-900/40 via-purple-900/20 to-cyan-900/40 flex flex-col items-center justify-center relative overflow-hidden shadow-2xl backdrop-blur-xl group transition-transform duration-700 ease-out [mask-image:-webkit-radial-gradient(white,black)] scale-90 md:scale-100">
                                         <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.05)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.05)_1px,transparent_1px)] bg-[size:40px_40px] opacity-30"></div>
 
                                         {/* Floating Video Subject representation */}
@@ -259,63 +310,61 @@ const LandingPage = () => {
                         </section>
 
                         {/* Feature 3: Image to Video */}
-                        <section className="flex h-screen snap-center flex-col items-center justify-center gap-10 md:flex-row md:even:flex-row-reverse">
-                            <div className="flex-1 space-y-5 text-center md:text-left">
-                                <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
-                                    Breathe life into your photos.
-                                </h2>
-                                <p className="text-lg text-slate-400">
-                                    Upload an image and let advanced generation technology expand it with stunning motion and cinematic effects.
-                                </p>
-                            </div>
-                            <div className="flex-1 p-4 w-full h-[300px] flex gap-4 relative">
-                                {/* Base container with smooth rounded corners */}
-                                <div
-                                    className="absolute inset-4 rounded-[2.5rem] bg-gradient-to-br from-[#0b1529] to-slate-900 border border-white/10 overflow-hidden shadow-2xl group flex items-center justify-center cursor-pointer"
-                                    onMouseEnter={() => videoRef.current && videoRef.current.play()}
-                                    onMouseLeave={() => videoRef.current && videoRef.current.pause()}
-                                >
+                        <section ref={section3Ref} className="relative h-[250vh] w-full snap-start">
+                            <div className="sticky top-0 flex h-screen w-full flex-col items-center justify-center gap-10 md:flex-row md:even:flex-row-reverse px-5 md:px-8">
+                                <div className="flex-1 space-y-5 text-center md:text-left">
+                                    <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
+                                        Breathe life into your photos.
+                                    </h2>
+                                    <p className="text-lg text-slate-400">
+                                        Upload an image and let advanced generation technology expand it with stunning motion and cinematic effects.
+                                    </p>
+                                </div>
+                                <div className="flex-[1.3] lg:flex-[1.5] p-4 w-full h-[400px] lg:h-[500px] flex gap-4 relative">
+                                    {/* Base container with smooth rounded corners */}
+                                    <div className="absolute inset-4 rounded-[2.5rem] bg-gradient-to-br from-[#0b1529] to-slate-900 border border-white/10 overflow-hidden shadow-2xl group flex items-center justify-center">
 
-                                    {/* Abstract Grid Background */}
-                                    <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.02)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.02)_1px,transparent_1px)] bg-[size:16px_16px]"></div>
+                                        {/* Abstract Grid Background */}
+                                        <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.02)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.02)_1px,transparent_1px)] bg-[size:16px_16px]"></div>
 
-                                    {/* The "Image" that transforms into "Video" */}
-                                    <div className="relative w-40 h-40 bg-gradient-to-tr from-indigo-500/40 to-cyan-500/40 rounded-3xl border border-white/20 shadow-lg group-hover:w-[90%] group-hover:h-[80%] transition-all duration-1000 ease-in-out flex flex-col items-center justify-center overflow-hidden">
+                                        {/* The "Image" that transforms into "Video" */}
+                                        <div
+                                            ref={section3ExpandRef}
+                                            className="relative w-40 h-40 bg-gradient-to-tr from-indigo-500/40 to-cyan-500/40 rounded-3xl border border-white/20 shadow-lg transition-all duration-[800ms] ease-out flex flex-col items-center justify-center overflow-hidden"
+                                        >
+                                            <video
+                                                ref={videoRef}
+                                                src="/48a92250-ec9f-4052-b26f-f4feb50d129e.mp4"
+                                                muted
+                                                loop
+                                                playsInline
+                                                className="absolute inset-0 w-full h-full object-cover rounded-3xl transition-all duration-[800ms] ease-out mix-blend-overlay opacity-70"
+                                            />
 
-                                        <video
-                                            ref={videoRef}
-                                            src="/48a92250-ec9f-4052-b26f-f4feb50d129e.mp4"
-                                            muted
-                                            loop
-                                            playsInline
-                                            className="absolute inset-0 w-full h-full object-cover rounded-3xl transition-all duration-[1.5s] ease-[cubic-bezier(0.25,1,0.5,1)] group-hover:scale-110 group-hover:translate-x-4 mix-blend-overlay group-hover:mix-blend-normal opacity-70 group-hover:opacity-100"
-                                        />
+                                            {/* "Video" scanning effect and content */}
+                                            <div className="absolute inset-0 transition-opacity duration-[800ms] pointer-events-none" style={{ opacity: videoRef.current && videoRef.current.style.opacity === '1' ? 1 : 0 }}>
+                                                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent"></div>
 
-
-
-                                        {/* "Video" scanning effect and content (fades in on hover) */}
-                                        <div className="absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-[1.5s] delay-100 pointer-events-none">
-                                            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent"></div>
-
-                                            {/* Scanning Line Animation */}
-                                            <div className="absolute top-0 left-0 right-0 h-24 bg-gradient-to-b from-transparent to-cyan-400/20 translate-y-[-100%] group-hover:animate-[scan_2s_ease-in-out_infinite]">
-                                                <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-cyan-400 shadow-[0_0_15px_rgba(34,211,238,1)]"></div>
-                                            </div>
-
-                                            {/* Mock Video Elements */}
-                                            <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between">
-                                                <div className="flex gap-2">
-                                                    <div className="w-8 h-8 rounded-full bg-white/20 backdrop-blur-md flex items-center justify-center border border-white/10">
-                                                        <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse"></div>
-                                                    </div>
+                                                {/* Scanning Line Animation */}
+                                                <div className="absolute top-0 left-0 right-0 h-24 bg-gradient-to-b from-transparent to-cyan-400/20 translate-y-[-100%] group-hover:animate-[scan_2s_ease-in-out_infinite]">
+                                                    <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-cyan-400 shadow-[0_0_15px_rgba(34,211,238,1)]"></div>
                                                 </div>
-                                                <div className="h-1.5 w-1/3 bg-white/20 rounded-full overflow-hidden">
-                                                    <div className="h-full bg-cyan-400 w-full animate-pulse"></div>
+
+                                                {/* Mock Video Elements */}
+                                                <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between">
+                                                    <div className="flex gap-2">
+                                                        <div className="w-8 h-8 rounded-full bg-white/20 backdrop-blur-md flex items-center justify-center border border-white/10">
+                                                            <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse"></div>
+                                                        </div>
+                                                    </div>
+                                                    <div className="h-1.5 w-1/3 bg-white/20 rounded-full overflow-hidden">
+                                                        <div className="h-full bg-cyan-400 w-full animate-pulse"></div>
+                                                    </div>
                                                 </div>
                                             </div>
                                         </div>
-                                    </div>
 
+                                    </div>
                                 </div>
                             </div>
                         </section>

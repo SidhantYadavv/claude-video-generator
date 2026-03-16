@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useRef } from 'react';
+import React, { useMemo, useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import VideoBackground from './VideoBackground';
 
@@ -13,6 +13,54 @@ const LandingPage = () => {
     const navigate = useNavigate();
     const [prompt, setPrompt] = useState('');
     const videoRef = useRef(null);
+
+    // Scroll animation refs
+    const mainScrollRef = useRef(null);
+    const section1Ref = useRef(null);
+    const promptTextRef = useRef(null);
+    const scrollVideoRef = useRef(null);
+
+    const handleMainScroll = (e) => {
+        if (!section1Ref.current) return;
+        const scrollY = e.target.scrollTop;
+        const sectionTop = section1Ref.current.offsetTop;
+        const sectionHeight = section1Ref.current.offsetHeight;
+        const clientHeight = e.target.clientHeight;
+
+        const scrollableDistance = sectionHeight - clientHeight;
+        if (scrollableDistance <= 0) return;
+
+        let progress = 0;
+        if (scrollY >= sectionTop && scrollY <= sectionTop + scrollableDistance) {
+            progress = (scrollY - sectionTop) / scrollableDistance;
+        } else if (scrollY > sectionTop + scrollableDistance) {
+            progress = 1;
+        }
+
+        // Update prompt text (typing effect)
+        if (promptTextRef.current) {
+            const targetPrompt = "kitten shooting laser eyes.";
+            const charsToShow = Math.min(Math.floor((progress / 0.7) * targetPrompt.length), targetPrompt.length);
+            promptTextRef.current.innerText = targetPrompt.slice(0, charsToShow);
+        }
+
+        // Update video visibility
+        if (scrollVideoRef.current) {
+            if (progress > 0.8) {
+                scrollVideoRef.current.style.opacity = '1';
+                scrollVideoRef.current.style.transform = 'scale(1)';
+                if (scrollVideoRef.current.paused) {
+                    scrollVideoRef.current.play().catch(() => { });
+                }
+            } else {
+                scrollVideoRef.current.style.opacity = '0';
+                scrollVideoRef.current.style.transform = 'scale(0.95)';
+                if (!scrollVideoRef.current.paused) {
+                    scrollVideoRef.current.pause();
+                }
+            }
+        }
+    };
 
     const [autoEnhance, setAutoEnhance] = useState(true);
     const [resolution, setResolution] = useState(75); // 0-100
@@ -48,7 +96,11 @@ const LandingPage = () => {
     };
 
     return (
-        <div className="relative h-screen w-full snap-y snap-mandatory overflow-y-auto overflow-x-hidden text-white">
+        <div
+            ref={mainScrollRef}
+            onScroll={handleMainScroll}
+            className="relative h-screen w-full snap-y snap-mandatory overflow-y-auto overflow-x-hidden text-white"
+        >
             <VideoBackground />
             <div className="pointer-events-none fixed inset-0 bg-gradient-to-b from-[#040816]/40 via-[#040816]/60 to-[#040816]/80" />
             <div className="pointer-events-none absolute -top-24 left-1/4 h-80 w-80 rounded-full bg-cyan-500/10 blur-3xl" />
@@ -113,36 +165,45 @@ const LandingPage = () => {
                     <div className="flex flex-col">
 
                         {/* Intro Feature */}
-                        <section className="flex h-screen snap-center flex-col items-center justify-center gap-10 md:flex-row md:even:flex-row-reverse">
-                            <div className="flex-1 space-y-5 text-center md:text-left">
-                                <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
-                                    Create at the speed of thought.
-                                </h2>
-                                <p className="text-lg text-slate-400">
-                                    Turn any idea into a dynamic visual experience in seconds. Focus on your vision while our AI handles the complexity.
-                                </p>
-                            </div>
-                            <div className="flex-1 p-4 w-full">
-                                <div className="aspect-video w-full rounded-[2.5rem] border border-white/10 bg-gradient-to-br from-indigo-900/40 via-purple-900/20 to-cyan-900/40 flex flex-col items-center justify-center relative overflow-hidden shadow-2xl backdrop-blur-xl group cursor-pointer">
-                                    <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.05)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.05)_1px,transparent_1px)] bg-[size:40px_40px] opacity-30"></div>
+                        <section ref={section1Ref} className="relative h-[250vh] w-full snap-start">
+                            <div className="sticky top-0 flex h-screen w-full flex-col items-center justify-center gap-10 md:flex-row md:even:flex-row-reverse px-5 md:px-8">
+                                <div className="flex-1 space-y-5 text-center md:text-left">
+                                    <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
+                                        Create at the speed of thought.
+                                    </h2>
+                                    <p className="text-lg text-slate-400">
+                                        Turn any idea into a dynamic visual experience in seconds. Focus on your vision while our AI handles the complexity.
+                                    </p>
+                                </div>
+                                <div className="flex-1 p-4 w-full">
+                                    <div className="aspect-video w-full rounded-[2.5rem] border border-white/10 bg-gradient-to-br from-indigo-900/40 via-purple-900/20 to-cyan-900/40 flex flex-col items-center justify-center relative overflow-hidden shadow-2xl backdrop-blur-xl group">
+                                        <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.05)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.05)_1px,transparent_1px)] bg-[size:40px_40px] opacity-30"></div>
 
-                                    {/* Floating Video Subject representation */}
-                                    <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-32 h-32 bg-cyan-400/20 rounded-full blur-2xl group-hover:scale-150 transition-transform duration-700"></div>
+                                        {/* Floating Video Subject representation */}
+                                        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-32 h-32 bg-cyan-400/20 rounded-full blur-2xl group-hover:scale-150 transition-transform duration-700"></div>
 
-                                    {/* Floating Prompt Input Mockup */}
-                                    <div className="relative z-10 w-3/4 max-w-sm rounded-2xl bg-white/10 border border-white/20 p-3 shadow-2xl backdrop-blur-md transform translate-y-4 group-hover:-translate-y-2 transition-transform duration-500">
-                                        <div className="flex items-center gap-3">
-                                            <div className="w-6 h-6 rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500 flex items-center justify-center">
-                                                <div className="w-2 h-2 bg-white rounded-full animate-pulse"></div>
-                                            </div>
-                                            <div className="flex-1">
-                                                <div className="h-2 w-3/4 bg-white/30 rounded-full mb-1.5"></div>
-                                                <div className="h-2 w-1/2 bg-white/10 rounded-full"></div>
-                                            </div>
-                                            <div className="w-6 h-6 rounded-lg bg-white/10 border border-white/10 flex items-center justify-center">
-                                                <svg className="w-3 h-3 text-white/70 animate-bounce" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 10l7-7m0 0l7 7m-7-7v18" /></svg>
+                                        {/* Floating Prompt Input Mockup */}
+                                        <div className="relative z-20 w-3/4 max-w-sm rounded-2xl bg-white/10 border border-white/20 p-3 shadow-2xl backdrop-blur-md transform transition-transform duration-500">
+                                            <div className="flex items-center gap-3">
+                                                <div className="w-6 h-6 rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500 flex items-center justify-center">
+                                                    <div className="w-2 h-2 bg-white rounded-full animate-pulse"></div>
+                                                </div>
+                                                <div className="flex-1 flex items-center h-6">
+                                                    <span ref={promptTextRef} className="text-sm font-medium text-white/90"></span>
+                                                    <span className="inline-block w-1.5 h-4 ml-0.5 bg-cyan-400 animate-pulse"></span>
+                                                </div>
                                             </div>
                                         </div>
+
+                                        {/* Scroll-driven Video Player */}
+                                        <video
+                                            ref={scrollVideoRef}
+                                            src="/video-1773689230835.mp4"
+                                            muted
+                                            loop
+                                            playsInline
+                                            className="absolute inset-0 w-full h-full object-cover rounded-[2.5rem] opacity-0 scale-95 transition-all duration-700 pointer-events-none z-10"
+                                        />
                                     </div>
                                 </div>
                             </div>

@@ -17,6 +17,14 @@ const LandingPage = () => {
     const [autoEnhance, setAutoEnhance] = useState(true);
     const [resolution, setResolution] = useState(75); // 0-100
     const [duration, setDuration] = useState(16); // 1-60 seconds
+    const [selectedOption, setSelectedOption] = useState('Marketing & Storytelling');
+
+    const questionnaireOptions = [
+        'Social Media',
+        'Marketing & Storytelling',
+        'Personal Vlog',
+        'Educational Content'
+    ];
 
     const getResolutionLabel = (val) => {
         if (val < 25) return '720p HD';
@@ -158,8 +166,20 @@ const LandingPage = () => {
                                         <div className="h-4 w-1/2 rounded-full bg-white/10"></div>
                                     </div>
                                     <div className="space-y-3">
-                                        <div className="h-12 w-full rounded-2xl bg-white/5 border border-white/10 flex items-center px-5 transition hover:bg-white/10"><span className="text-sm text-white/70">For social media</span></div>
-                                        <div className="h-12 w-full rounded-2xl bg-indigo-500/20 border border-indigo-500/50 flex items-center px-5 transition shadow-[0_0_20px_rgba(99,102,241,0.1)]"><span className="text-sm text-indigo-200">For marketing & storytelling</span></div>
+                                        {questionnaireOptions.map((option) => (
+                                            <div
+                                                key={option}
+                                                onClick={() => setSelectedOption(option)}
+                                                className={`h-12 w-full rounded-2xl flex items-center px-5 cursor-pointer transition-all duration-300 ${selectedOption === option
+                                                        ? 'bg-indigo-500/20 border border-indigo-500/50 shadow-[0_0_20px_rgba(99,102,241,0.1)]'
+                                                        : 'bg-white/5 border border-white/10 hover:bg-white/10'
+                                                    }`}
+                                            >
+                                                <span className={`text-sm ${selectedOption === option ? 'text-indigo-200' : 'text-white/70'}`}>
+                                                    For {option.toLowerCase()}
+                                                </span>
+                                            </div>
+                                        ))}
                                     </div>
                                 </div>
                             </div>

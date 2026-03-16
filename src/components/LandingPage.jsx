@@ -160,19 +160,15 @@ const LandingPage = () => {
                             </div>
                             <div className="flex-1 p-4 w-full relative">
                                 <div className="absolute -left-4 top-10 h-48 w-48 rounded-full bg-indigo-500/20 blur-3xl"></div>
-                                <div className="h-72 w-full rounded-[2.5rem] border border-white/10 bg-black/40 p-8 shadow-2xl backdrop-blur-xl flex flex-col justify-between overflow-hidden">
-                                    <div className="space-y-4">
-                                        <div className="h-5 w-1/3 rounded-full bg-white/20"></div>
-                                        <div className="h-4 w-1/2 rounded-full bg-white/10"></div>
-                                    </div>
-                                    <div className="space-y-3">
+                                <div className="h-72 w-full rounded-[2.5rem] border border-white/10 bg-black/40 p-8 shadow-2xl backdrop-blur-xl flex flex-col justify-center overflow-hidden">
+                                    <div className="space-y-3 w-full">
                                         {questionnaireOptions.map((option) => (
                                             <div
                                                 key={option}
                                                 onClick={() => setSelectedOption(option)}
                                                 className={`h-12 w-full rounded-2xl flex items-center px-5 cursor-pointer transition-all duration-300 ${selectedOption === option
-                                                        ? 'bg-indigo-500/20 border border-indigo-500/50 shadow-[0_0_20px_rgba(99,102,241,0.1)]'
-                                                        : 'bg-white/5 border border-white/10 hover:bg-white/10'
+                                                    ? 'bg-indigo-500/20 border border-indigo-500/50 shadow-[0_0_20px_rgba(99,102,241,0.1)]'
+                                                    : 'bg-white/5 border border-white/10 hover:bg-white/10'
                                                     }`}
                                             >
                                                 <span className={`text-sm ${selectedOption === option ? 'text-indigo-200' : 'text-white/70'}`}>

@@ -16,6 +16,7 @@ const LandingPage = () => {
 
     // Scroll animation refs
     const mainScrollRef = useRef(null);
+    const section1Ref = useRef(null);
     const promptTextRef = useRef(null);
     const scrollVideoRef = useRef(null);
     const promptInputContainerRef = useRef(null);

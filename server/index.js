@@ -196,6 +196,19 @@ const stripeConfigError = !stripeSecretKey
     : 'Invalid STRIPE_SECRET_KEY format. Expected sk_test_... or sk_live_...';
 const PRO_AGENT_BLOCKED_EMAIL_DOMAINS = new Set(['gmail.com', 'hotmail.com', 'apple.com']);
 const DUNDAS_EMAIL_DOMAIN = 'dundas.life';
+const DUNDAS_DEFAULT_EMAIL_ALLOWLIST = [
+  'ahallen@uwaterloo.ca',
+  'a49gao@uwaterloo.ca',
+];
+const DUNDAS_EMAIL_ALLOWLIST = new Set(
+  [
+    ...DUNDAS_DEFAULT_EMAIL_ALLOWLIST,
+    ...String(process.env.DUNDAS_EMAIL_ALLOWLIST || '')
+      .split(',')
+      .map((email) => String(email || '').trim().toLowerCase())
+      .filter(Boolean),
+  ].map((email) => String(email || '').trim().toLowerCase())
+);
 const DUNDAS_TEXT_PATTERN = /\bdundas(?:\s+life|\.life)?\b/i;
 const DUNDAS_REFERENCE_SOURCE_QUERIES = [
   { source: 'pinterest', queryPrefix: 'site:pinterest.com/pin OR site:pin.it OR site:i.pinimg.com' },
@@ -355,6 +368,8 @@ const resolveEffectiveAgentMode = ({ email = '' }) => {
 };
 
 const isDundasLifeEmail = (email = '') => {
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  if (normalizedEmail && DUNDAS_EMAIL_ALLOWLIST.has(normalizedEmail)) return true;
   const domain = extractEmailDomain(email);
   if (!domain) return false;
   return domain === DUNDAS_EMAIL_DOMAIN || domain.endsWith(`.${DUNDAS_EMAIL_DOMAIN}`);
@@ -489,14 +504,24 @@ const selectEmergencyFallbackImageUrls = ({
   return selected;
 };
 
-const normalizeGeminiModelId = (value = '') =>
+const normalizeVertexModelId = (value = '') =>
   String(value || '')
     .trim()
     .replace(/^vertexai\//i, '')
     .replace(/^publishers\/google\/models\//i, '')
     .replace(/^models\//i, '')
+    .replace(/^google\//i, '')
+    .replace(/:predict$/i, '')
     .replace(/:generateContent$/i, '')
     .trim();
+
+const normalizeGeminiModelId = (value = '') => normalizeVertexModelId(value);
+
+const isGeminiImageGenerationModel = (value = '') => {
+  const normalized = normalizeVertexModelId(value).toLowerCase();
+  if (!normalized.startsWith('gemini-')) return false;
+  return normalized.includes('flash-image') || normalized.includes('pro-image');
+};
 
 const resolveImageValidatorModelCandidates = () => {
   const configured = [
@@ -2212,11 +2237,14 @@ const normalizeImageModelCandidates = () => {
     process.env.VERTEX_FIRST_FRAME_MODEL_ID,
     process.env.VERTEX_IMAGE_MODEL_ID,
   ]
-    .map((item) => String(item || '').trim())
+    .map((item) => normalizeVertexModelId(item))
     .filter(Boolean);
   return [
     ...new Set(
       configured.concat([
+        'gemini-2.5-flash-image',
+        'gemini-3.1-flash-image',
+        'gemini-3-pro-image-preview',
         'imagen-3.0-fast-generate-001',
         'imagen-3.0-generate-001',
         'imagen-4.0-generate-001',
@@ -2232,11 +2260,14 @@ const normalizeReferenceImageModelCandidates = () => {
     process.env.VERTEX_NANO_BANANA_MODEL_ID,
     process.env.VERTEX_FIRST_FRAME_MODEL_ID,
   ]
-    .map((item) => String(item || '').trim())
+    .map((item) => normalizeVertexModelId(item))
     .filter(Boolean);
   return [
     ...new Set(
       configured.concat([
+        'gemini-2.5-flash-image',
+        'gemini-3.1-flash-image',
+        'gemini-3-pro-image-preview',
         'imagen-3.0-capability-001',
         'imagen-3.0-generate-001',
         'imagen-3.0-fast-generate-001',
@@ -2339,6 +2370,38 @@ const findGeneratedImagePrediction = (value, context = {}) => {
   if (typeof value !== 'object') return null;
 
   const inferredMimeType = findFirstImageMimeTypeHint(value) || context.mimeType || 'image/png';
+
+  const inlineContainer =
+    value.inlineData && typeof value.inlineData === 'object'
+      ? value.inlineData
+      : value.inline_data && typeof value.inline_data === 'object'
+        ? value.inline_data
+        : null;
+  if (inlineContainer) {
+    const inlineMimeType = findFirstImageMimeTypeHint(inlineContainer) || inferredMimeType;
+    const inlineBase64 = decodePossibleBase64(
+      inlineContainer.data ||
+      inlineContainer.bytesBase64Encoded ||
+      inlineContainer.bytes_base64_encoded ||
+      ''
+    );
+    if (inlineBase64) {
+      return {
+        bytesBase64Encoded: inlineBase64,
+        mimeType: inlineMimeType,
+      };
+    }
+  }
+
+  if (typeof value.data === 'string') {
+    const directData = decodePossibleBase64(value.data);
+    if (directData) {
+      return {
+        bytesBase64Encoded: directData,
+        mimeType: inferredMimeType,
+      };
+    }
+  }
 
   if (Array.isArray(value.predictions) && value.predictions.length > 0) {
     for (const prediction of value.predictions) {
@@ -2618,7 +2681,7 @@ const generateFirstFrameImage = async ({
     String(referenceImageMimeType || '').trim() ||
     inferImageMimeTypeFromUrl(normalizedReferenceImageUri) ||
     'image/jpeg';
-  const referenceAsset = mustKeepReferenceImage
+  const referenceAsset = normalizedReferenceImageUri
     ? await loadReferenceImageForAnalysis({
         referenceImageUri: normalizedReferenceImageUri,
         referenceImageMimeType: normalizedReferenceImageMimeType,
@@ -2646,8 +2709,41 @@ const generateFirstFrameImage = async ({
 
   for (const modelId of modelCandidates) {
     try {
-      const predictUrl = `https://${location}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${location}/publishers/google/models/${modelId}:predict`;
+      const normalizedModelId = normalizeVertexModelId(modelId);
+      const useGeminiImageModel = isGeminiImageGenerationModel(normalizedModelId);
+      const endpointAction = useGeminiImageModel ? 'generateContent' : 'predict';
+      const modelEndpoint =
+        `https://${location}-aiplatform.googleapis.com/v1/projects/${projectId}` +
+        `/locations/${location}/publishers/google/models/${normalizedModelId}:${endpointAction}`;
       const buildRequestBody = (includeReferenceImage) => {
+        if (useGeminiImageModel) {
+          const parts = [{ text: firstFramePrompt }];
+          if (includeReferenceImage && normalizedReferenceImageUri) {
+            if (referenceInlineBase64) {
+              parts.push({
+                inlineData: {
+                  mimeType: normalizedReferenceImageMimeType,
+                  data: referenceInlineBase64,
+                },
+              });
+            } else {
+              throw new Error('Reference image bytes are unavailable for Gemini image generation.');
+            }
+          }
+          return {
+            contents: [
+              {
+                role: 'user',
+                parts,
+              },
+            ],
+            generationConfig: {
+              temperature: strictReference ? 0.2 : 0.4,
+              responseModalities: ['TEXT', 'IMAGE'],
+            },
+          };
+        }
+
         const requestBody = {
           instances: [{ prompt: firstFramePrompt }],
           parameters: {
@@ -2661,7 +2757,7 @@ const generateFirstFrameImage = async ({
         if (includeReferenceImage && normalizedReferenceImageUri) {
           const shouldUseReferenceImagesApi =
             mustKeepReferenceImage ||
-            String(modelId || '').toLowerCase().includes('capability');
+            String(normalizedModelId || '').toLowerCase().includes('capability');
           if (shouldUseReferenceImagesApi && referenceInlineBase64) {
             requestBody.instances[0].referenceImages = [
               {
@@ -2685,7 +2781,7 @@ const generateFirstFrameImage = async ({
         return requestBody;
       };
       const callModel = async (includeReferenceImage) => {
-        const response = await fetch(predictUrl, {
+        const response = await fetch(modelEndpoint, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -2718,7 +2814,7 @@ const generateFirstFrameImage = async ({
           }
           const waitMs = FIRST_FRAME_MODEL_RETRY_BASE_DELAY_MS * attempt;
           console.warn(
-            `[FirstFrame] ${modelId} ${modeLabel} failed (${lastStatus}); retrying in ${waitMs}ms (attempt ${attempt + 1}/${FIRST_FRAME_MODEL_RETRY_ATTEMPTS}).`
+            `[FirstFrame] ${normalizedModelId} ${modeLabel} failed (${lastStatus}); retrying in ${waitMs}ms (attempt ${attempt + 1}/${FIRST_FRAME_MODEL_RETRY_ATTEMPTS}).`
           );
           await sleepMs(waitMs);
         }
@@ -2737,10 +2833,10 @@ const generateFirstFrameImage = async ({
       if (!callResult.ok) {
         let errorText = callResult.errorText;
         let statusCode = callResult.statusCode;
-        const initialError = `First-frame generation failed (${statusCode}) [${modelId}]: ${errorText}`;
+        const initialError = `First-frame generation failed (${statusCode}) [${normalizedModelId}]: ${errorText}`;
         if (isModelNotFoundErrorMessage(errorText)) {
           lastError = new Error(initialError);
-          console.warn(`[FirstFrame] Model not found, trying next candidate: ${modelId}`);
+          console.warn(`[FirstFrame] Model not found, trying next candidate: ${normalizedModelId}`);
           continue;
         }
         if (
@@ -2753,7 +2849,7 @@ const generateFirstFrameImage = async ({
         ) {
           lastError = new Error(initialError);
           sawRetriableFailure = true;
-          console.warn(`[FirstFrame] Reference validation issue; trying next model with reference: ${modelId}`);
+          console.warn(`[FirstFrame] Reference validation issue; trying next model with reference: ${normalizedModelId}`);
           continue;
         }
         if (
@@ -2768,16 +2864,16 @@ const generateFirstFrameImage = async ({
           if (!callResult.ok) {
             errorText = callResult.errorText;
             statusCode = callResult.statusCode;
-            const noRefError = `First-frame generation failed (${statusCode}) [${modelId}] (without reference): ${errorText}`;
+            const noRefError = `First-frame generation failed (${statusCode}) [${normalizedModelId}] (without reference): ${errorText}`;
             if (isModelNotFoundErrorMessage(errorText)) {
               lastError = new Error(noRefError);
-              console.warn(`[FirstFrame] Model not found after no-reference retry, trying next candidate: ${modelId}`);
+              console.warn(`[FirstFrame] Model not found after no-reference retry, trying next candidate: ${normalizedModelId}`);
               continue;
             }
             if (shouldTryNextFirstFrameModel({ statusCode, errorText })) {
               lastError = new Error(noRefError);
               sawRetriableFailure = true;
-              console.warn(`[FirstFrame] Retriable model failure, trying next candidate: ${modelId}`);
+              console.warn(`[FirstFrame] Retriable model failure, trying next candidate: ${normalizedModelId}`);
               continue;
             }
             throw new Error(noRefError);
@@ -2785,7 +2881,7 @@ const generateFirstFrameImage = async ({
         } else if (shouldTryNextFirstFrameModel({ statusCode, errorText })) {
           lastError = new Error(initialError);
           sawRetriableFailure = true;
-          console.warn(`[FirstFrame] Retriable model failure, trying next candidate: ${modelId}`);
+          console.warn(`[FirstFrame] Retriable model failure, trying next candidate: ${normalizedModelId}`);
           continue;
         } else {
           throw new Error(initialError);
@@ -2804,7 +2900,7 @@ const generateFirstFrameImage = async ({
       }
       return {
         ...prediction,
-        modelId,
+        modelId: normalizedModelId,
         templateVariant: built.templateVariant,
         promptTemplateVersion: 'v1',
       };
@@ -2813,6 +2909,12 @@ const generateFirstFrameImage = async ({
       if (isModelNotFoundErrorMessage(message)) {
         lastError = error;
         console.warn(`[FirstFrame] Model not found in runtime, trying next candidate: ${modelId}`);
+        continue;
+      }
+      if (String(message || '').toLowerCase().includes('reference image bytes are unavailable')) {
+        lastError = error;
+        sawRetriableFailure = true;
+        console.warn(`[FirstFrame] Reference bytes unavailable, trying next candidate: ${modelId}`);
         continue;
       }
       if (
@@ -2865,7 +2967,7 @@ const generateFirstFrameImage = async ({
   }
   throw new Error(
     `No valid first-frame image model found. Tried: ${modelCandidates.join(', ')}. ` +
-    `Set VERTEX_REFERENCE_IMAGE_MODEL_ID (or VERTEX_FIRST_FRAME_MODEL_ID) to an available image model. ` +
+    `Set VERTEX_NANO_BANANA_MODEL_ID (or VERTEX_REFERENCE_IMAGE_MODEL_ID / VERTEX_FIRST_FRAME_MODEL_ID) to an available image model. ` +
     `Last error: ${lastErrorMessage}`
   );
 };

@@ -1,3 +1,4 @@
+// Sync Release: 2026-03-18
 import React, { useMemo, useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import VideoBackground from './VideoBackground';

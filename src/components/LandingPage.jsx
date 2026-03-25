@@ -18,6 +18,7 @@ const LandingPage = () => {
     // Scroll animation refs
     const mainScrollRef = useRef(null);
     const section1Ref = useRef(null);
+    const section2Ref = useRef(null);
     const promptTextRef = useRef(null);
     const scrollVideoRef = useRef(null);
     const promptInputContainerRef = useRef(null);
@@ -26,6 +27,17 @@ const LandingPage = () => {
     // Add refs for Section 3 scrolling animation
     const section3Ref = useRef(null);
     const section3ExpandRef = useRef(null);
+
+    // Add refs for Section 4 scrolling animation
+    const section4Ref = useRef(null);
+    const section4ExpandRef = useRef(null);
+    const imagineVideoRef = useRef(null);
+    const resolutionSliderRef = useRef(null);
+    const resolutionValueRef = useRef(null);
+    const speedSliderRef = useRef(null);
+    const speedValueRef = useRef(null);
+
+
 
     const handleMainScroll = (e) => {
         if (!section1Ref.current) return;
@@ -85,6 +97,39 @@ const LandingPage = () => {
             }
         }
 
+        // Section 2 Logic (Questionnaire)
+        if (section2Ref.current) {
+            const s2Top = section2Ref.current.offsetTop;
+            const s2Height = section2Ref.current.offsetHeight;
+            const scrollableDist2 = s2Height - clientHeight;
+
+            let progress2 = 0;
+            if (scrollableDist2 > 0) {
+                if (scrollY >= s2Top && scrollY <= s2Top + scrollableDist2) {
+                    progress2 = (scrollY - s2Top) / scrollableDist2;
+                } else if (scrollY > s2Top + scrollableDist2) {
+                    progress2 = 1;
+                }
+            }
+
+            // Map progress2 to questionnaireOptions
+            const totalOptions = questionnaireOptions.length;
+            const introThreshold = 0.2; // First 20% of scroll is intro
+
+            if (progress2 < introThreshold) {
+                if (selectedOption !== null) setSelectedOption(null);
+            } else {
+                // Map 0.2 - 1.0 to options 0 - 3
+                const adjustedProgress = (progress2 - introThreshold) / (1 - introThreshold);
+                const activeIndex = Math.min(Math.floor(adjustedProgress * totalOptions), totalOptions - 1);
+                if (questionnaireOptions[activeIndex] !== selectedOption) {
+                    setSelectedOption(questionnaireOptions[activeIndex]);
+                }
+            }
+        }
+
+
+
         // Section 3 Animation logic
         if (section3Ref.current) {
             const s3Top = section3Ref.current.offsetTop;
@@ -131,6 +176,85 @@ const LandingPage = () => {
                     }
                 }
             }
+
+        }
+
+        // Section 4 Animation logic
+        if (section4Ref.current) {
+            const s4Top = section4Ref.current.offsetTop;
+            const s4Height = section4Ref.current.offsetHeight;
+            const scrollableDist4 = s4Height - clientHeight;
+
+            let progress4 = 0;
+            if (scrollableDist4 > 0) {
+                if (scrollY >= s4Top && scrollY <= s4Top + scrollableDist4) {
+                    progress4 = (scrollY - s4Top) / scrollableDist4;
+                } else if (scrollY > s4Top + scrollableDist4) {
+                    progress4 = 1;
+                }
+            }
+
+            if (section4ExpandRef.current) {
+                const newWidth = 40 + (progress4 * 55);
+
+                const blurValue = Math.max(0, 20 * (1 - progress4 * 1.5));
+                const grayscaleValue = Math.max(0, 100 * (1 - progress4 * 1.25));
+                const saturateValue = progress4 > 0.8 ? 150 : 100;
+
+                section4ExpandRef.current.style.width = `${progress4 > 0 ? newWidth : 40}%`;
+                const currentRatio = 1 + (progress4 * (16 / 9 - 1));
+                section4ExpandRef.current.style.aspectRatio = `${currentRatio}`;
+                section4ExpandRef.current.style.height = progress4 > 0 ? 'auto' : '160px';
+
+                section4ExpandRef.current.style.filter = `blur(${blurValue}px) grayscale(${grayscaleValue}%) saturate(${saturateValue}%)`;
+
+                if (progress4 === 0) {
+                    section4ExpandRef.current.style.width = '160px';
+                    section4ExpandRef.current.style.height = '160px';
+                    section4ExpandRef.current.style.aspectRatio = '1 / 1';
+                    section4ExpandRef.current.style.borderRadius = '1.5rem';
+                } else {
+                    section4ExpandRef.current.style.borderRadius = `${1.5 * (1 - progress4)}rem`;
+                }
+
+                // Opacity of the custom video player UI
+                const playerUIOpacity = progress4 > 0.8 ? (progress4 - 0.8) * 5 : 0; // fades in from 0.8 to 1.0
+                section4ExpandRef.current.style.setProperty('--ui-opacity', playerUIOpacity);
+
+                // Update sliders and playback rate
+                if (resolutionSliderRef.current && resolutionValueRef.current) {
+                    const resPercent = progress4 * 100;
+                    resolutionSliderRef.current.style.width = `${resPercent}%`;
+                    const resValue = progress4 < 0.33 ? '480p' : (progress4 < 0.66 ? '1080p' : '4K');
+                    resolutionValueRef.current.innerText = resValue;
+                }
+
+                if (speedSliderRef.current && speedValueRef.current) {
+                    const speed = (0.5 + (progress4 * 1.5)).toFixed(1);
+                    const speedPercent = progress4 * 100;
+                    speedSliderRef.current.style.width = `${speedPercent}%`;
+                    speedValueRef.current.innerText = `${speed}x`;
+
+                    if (imagineVideoRef.current) {
+                        imagineVideoRef.current.playbackRate = parseFloat(speed);
+                    }
+                }
+            }
+
+            if (imagineVideoRef.current) {
+                if (progress4 > 0.05) {
+                    imagineVideoRef.current.style.opacity = '1';
+                    imagineVideoRef.current.style.transform = `scale(${1 + (progress4 * 0.1)})`;
+                    if (imagineVideoRef.current.paused) {
+                        imagineVideoRef.current.play().catch(() => { });
+                    }
+                } else {
+                    imagineVideoRef.current.style.opacity = '0';
+                    if (!imagineVideoRef.current.paused) {
+                        imagineVideoRef.current.pause();
+                    }
+                }
+            }
         }
     };
 
@@ -138,6 +262,7 @@ const LandingPage = () => {
     const [resolution, setResolution] = useState(75); // 0-100
     const [duration, setDuration] = useState(16); // 1-60 seconds
     const [selectedOption, setSelectedOption] = useState('Marketing & Storytelling');
+    const [videoProgress, setVideoProgress] = useState(0);
 
     const questionnaireOptions = [
         'Social Media',
@@ -145,6 +270,17 @@ const LandingPage = () => {
         'Personal Vlog',
         'Educational Content'
     ];
+
+    const questionnaireVideos = {
+        'Social Media': '/video-1774372326650.mp4',
+        'Marketing & Storytelling': '/video-1774372798925.mp4',
+        'Personal Vlog': '/video-1774405738209.mp4',
+        'Educational Content': '/video-1774406121067.mp4',
+    };
+
+
+
+
 
     const getResolutionLabel = (val) => {
         if (val < 25) return '720p HD';
@@ -283,37 +419,101 @@ const LandingPage = () => {
                     </section>
 
                     {/* Feature 2: Questionnaire */}
-                    <section className="flex h-screen snap-center flex-col items-center justify-center gap-10 md:flex-row md:even:flex-row-reverse">
-                        <div className="flex-1 space-y-5 text-center md:text-left">
-                            <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
-                                Not sure where to start?
-                            </h2>
-                            <p className="text-lg text-slate-400">
-                                Answer a few quick questions. Our AI analyzes your goals and guides you step-by-step to the perfect video.
-                            </p>
-                        </div>
-                        <div className="flex-1 p-4 w-full relative">
-                            <div className="absolute -left-4 top-10 h-48 w-48 rounded-full bg-indigo-500/20 blur-3xl"></div>
-                            <div className="h-72 w-full rounded-[2.5rem] border border-white/10 bg-black/40 p-8 shadow-2xl backdrop-blur-xl flex flex-col justify-center overflow-hidden">
-                                <div className="space-y-3 w-full">
-                                    {questionnaireOptions.map((option) => (
-                                        <div
-                                            key={option}
-                                            onClick={() => setSelectedOption(option)}
-                                            className={`h-12 w-full rounded-2xl flex items-center px-5 cursor-pointer transition-all duration-300 ${selectedOption === option
-                                                ? 'bg-indigo-500/20 border border-indigo-500/50 shadow-[0_0_20px_rgba(99,102,241,0.1)]'
-                                                : 'bg-white/5 border border-white/10 hover:bg-white/10'
-                                                }`}
-                                        >
-                                            <span className={`text-sm ${selectedOption === option ? 'text-indigo-200' : 'text-white/70'}`}>
-                                                For {option.toLowerCase()}
-                                            </span>
-                                        </div>
-                                    ))}
+                    <section ref={section2Ref} className="relative h-[400vh] w-full snap-start">
+                        <div className="sticky top-0 flex h-screen w-full flex-col items-center justify-center gap-10 md:flex-row md:even:flex-row-reverse px-5 md:px-8">
+                            <div className="flex-1 space-y-5 text-center md:text-left">
+                                <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
+                                    Not sure where to start?
+                                </h2>
+                                <p className="text-lg text-slate-400">
+                                    Scroll through our use cases. Our AI will guide you through templates tailored to your specific needs.
+                                </p>
+                            </div>
+                            <div className="flex-1 p-4 w-full relative">
+                                <div className="absolute -left-4 top-10 h-48 w-48 rounded-full bg-indigo-500/20 blur-3xl"></div>
+                                <div className="min-h-[500px] w-full rounded-[2.5rem] border border-white/10 bg-black/40 p-10 shadow-2xl backdrop-blur-xl flex flex-col justify-center overflow-hidden">
+                                    <div className="space-y-6 w-full">
+                                        {questionnaireOptions.map((option) => (
+                                            <div
+                                                key={option}
+                                                className={`group relative w-full transition-all duration-700 ease-in-out overflow-hidden rounded-[2rem] border ${selectedOption === option
+                                                    ? 'h-96 bg-indigo-500/20 border-indigo-500/50 shadow-[0_0_40px_rgba(99,102,241,0.2)]'
+                                                    : selectedOption === null
+                                                        ? 'h-20 bg-white/10 border-white/20 opacity-90'
+                                                        : 'h-20 bg-white/5 border-white/10 opacity-30 scale-[0.98]'
+                                                    }`}
+                                            >
+                                                <div className={`absolute top-0 left-0 right-0 h-20 flex items-center justify-between px-10 z-20 transition-all duration-500 ${selectedOption === option ? 'bg-black/60 backdrop-blur-md border-b border-white/5' : ''}`}>
+
+                                                    <span className={`text-lg font-medium transition-colors ${selectedOption === option ? 'text-indigo-100' : selectedOption === null ? 'text-white/80' : 'text-white/60'}`}>
+                                                        For {option}
+                                                    </span>
+                                                    {selectedOption === option && (
+                                                        <div className="flex items-center gap-2">
+                                                            <div className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></div>
+                                                            <span className="text-xs uppercase tracking-[0.2em] text-cyan-400 font-bold">Active</span>
+                                                        </div>
+                                                    )}
+                                                </div>
+
+
+                                                {/* Video Placeholder Container */}
+                                                <div
+                                                    className={`absolute bottom-6 left-10 right-10 top-24 rounded-3xl border border-white/10 bg-slate-900/60 transition-all duration-700 ease-out overflow-hidden z-10 ${selectedOption === option ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-10 scale-95'
+                                                        }`}
+                                                >
+                                                    <div className="absolute inset-0 bg-gradient-to-br from-indigo-500/10 to-cyan-500/10"></div>
+
+                                                    {questionnaireVideos[option] && (
+                                                        <video
+                                                            key={`${option}-${selectedOption}`}
+                                                            src={questionnaireVideos[option]}
+                                                            muted
+                                                            loop
+                                                            playsInline
+                                                            autoPlay
+                                                            className="absolute inset-0 w-full h-full object-cover z-20 transition-opacity duration-700"
+                                                            onCanPlay={(e) => {
+                                                                e.target.style.opacity = '1';
+                                                            }}
+                                                            onError={(e) => {
+                                                                e.target.parentElement.querySelector('.video-loader').style.display = 'flex';
+                                                                e.target.style.display = 'none';
+                                                            }}
+                                                        />
+                                                    )}
+
+                                                    {/* Fallback / Loading State */}
+                                                    <div className="video-loader absolute inset-0 flex items-center justify-center z-10">
+                                                        <div className="flex flex-col items-center gap-4 p-8 text-center">
+                                                            <div className="w-12 h-12 border-2 border-indigo-500/30 border-t-indigo-500 rounded-full animate-spin"></div>
+                                                            <div className="space-y-1">
+                                                                <span className="block text-xs text-white/40 uppercase tracking-[0.2em] font-bold">
+                                                                    {questionnaireVideos[option] ? 'Initializing Video...' : 'Preview Coming Soon'}
+                                                                </span>
+                                                                {questionnaireVideos[option] && (
+                                                                    <span className="block text-[10px] text-white/20 italic">
+                                                                        Target File: {questionnaireVideos[option].replace('/', '')}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+
+                                                    {/* Subtle Edge Glow */}
+                                                    <div className="absolute inset-0 border border-white/5 rounded-3xl pointer-events-none"></div>
+                                                </div>
+
+                                            </div>
+                                        ))}
+                                    </div>
                                 </div>
+
                             </div>
                         </div>
                     </section>
+
 
                     {/* Feature 3: Image to Video */}
                     <section ref={section3Ref} className="relative h-[250vh] w-full snap-start">
@@ -376,67 +576,94 @@ const LandingPage = () => {
                     </section>
 
                     {/* Feature 4: Control */}
-                    <section className="flex h-screen snap-center flex-col items-center justify-center gap-10 md:flex-row md:even:flex-row-reverse">
-                        <div className="flex-1 space-y-5 text-center md:text-left">
-                            <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
-                                Imagine it. Control it.
-                            </h2>
-                            <p className="text-lg text-slate-400">
-                                Stay in control of length, resolution, and style. Our intuitive tools give you layout flexibility while the AI handles the heavy lifting.
-                            </p>
-                        </div>
-                        <div className="flex-1 p-4 w-full">
-                            <div className="w-full rounded-[2.5rem] border border-white/10 bg-[#0b1529]/60 p-8 shadow-2xl backdrop-blur-xl overflow-hidden">
-                                <div className="flex justify-between items-center mb-8">
-                                    <span className="text-base font-medium text-white/90">Auto-Enhance</span>
+                    <section ref={section4Ref} className="relative h-[250vh] w-full snap-start">
+                        <div className="sticky top-0 flex h-screen w-full flex-col items-center justify-center gap-10 md:flex-row md:even:flex-row-reverse px-5 md:px-8">
+                            <div className="flex-1 space-y-5 text-center md:text-left">
+                                <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
+                                    Imagine it. Control it.
+                                </h2>
+                                <p className="text-lg text-slate-400">
+                                    Stay in control of length, resolution, and style. Our intuitive tools give you layout flexibility while the AI handles the heavy lifting.
+                                </p>
+                            </div>
+                            <div className="flex-[1.3] lg:flex-[1.5] p-4 w-full h-[400px] lg:h-[500px] flex gap-4 relative">
+                                <div className="absolute inset-4 rounded-[2.5rem] bg-[#0b1529]/60 border border-white/10 shadow-2xl backdrop-blur-xl overflow-hidden flex items-center justify-center p-8">
+
+                                    {/* Abstract Grid Background */}
+                                    <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.02)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.02)_1px,transparent_1px)] bg-[size:16px_16px]"></div>
+
+                                    {/* Expanding Video Container */}
                                     <div
-                                        onClick={() => setAutoEnhance(!autoEnhance)}
-                                        className={`w-10 h-5 rounded-full flex p-0.5 shadow-inner cursor-pointer transition-all duration-300 ${autoEnhance ? 'bg-gradient-to-r from-cyan-500 to-indigo-500 justify-end' : 'bg-white/20 justify-start'}`}
+                                        ref={section4ExpandRef}
+                                        className="absolute z-30 w-40 h-40 bg-slate-800 rounded-3xl border border-white/20 shadow-2xl transition-all duration-300 ease-out flex flex-col justify-end overflow-hidden"
+                                        style={{ top: '42%', left: '50%', transform: 'translate(-50%, -50%)', aspectRatio: '1/1', '--ui-opacity': 0 }}
                                     >
-                                        <div className="w-4 h-4 rounded-full bg-white shadow-sm"></div>
-                                    </div>
-                                </div>
-                                <div className="space-y-6">
-                                    <div>
-                                        <div className="flex justify-between text-sm text-slate-400 mb-3"><span>Resolution</span><span className="text-cyan-300 font-mono">{getResolutionLabel(resolution)}</span></div>
-                                        <div className="relative h-2 w-full bg-black/40 rounded-full border border-white/5">
-                                            {/* Visual Track */}
-                                            <div
-                                                className="absolute left-0 top-0 h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400 pointer-events-none transition-all duration-150"
-                                                style={{ width: `${resolution}%` }}
-                                            >
-                                                <div className="absolute right-0 top-0 bottom-0 w-4 bg-white/30 blur-sm"></div>
+                                        <video
+                                            ref={imagineVideoRef}
+                                            src="/video-1774447591328.mp4"
+                                            muted
+                                            loop
+                                            playsInline
+                                            onTimeUpdate={(e) => setVideoProgress((e.target.currentTime / (e.target.duration || 1)) * 100)}
+                                            className="absolute inset-0 w-full h-full object-cover rounded-none transition-all duration-300 ease-out opacity-0 pointer-events-none object-center"
+                                        />
+
+                                        {/* Video Player UI Overlay */}
+                                        <div className="relative z-40 w-full p-4 lg:p-6 bg-gradient-to-t from-black/90 via-black/40 to-transparent flex flex-col gap-3 transition-opacity duration-75" style={{ opacity: 'var(--ui-opacity)' }}>
+
+
+
+                                            {/* Progress Bar */}
+                                            <div className="w-full h-1.5 bg-white/20 rounded-full overflow-hidden cursor-pointer relative group-hover:h-2 transition-all">
+                                                <div
+                                                    className="absolute top-0 left-0 h-full bg-cyan-500 rounded-full transition-none"
+                                                    style={{ width: `${videoProgress}%` }}
+                                                ></div>
                                             </div>
-                                            {/* Invisible Native Input */}
-                                            <input
-                                                type="range"
-                                                min="0"
-                                                max="100"
-                                                value={resolution}
-                                                onChange={(e) => setResolution(e.target.value)}
-                                                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                                            />
+                                            {/* Controls */}
+                                            <div className="flex items-center gap-4 text-white">
+                                                <button className="hover:text-cyan-400 transition ml-1" onClick={() => {
+                                                    if (imagineVideoRef.current && imagineVideoRef.current.paused) imagineVideoRef.current.play();
+                                                    else if (imagineVideoRef.current) imagineVideoRef.current.pause();
+                                                }}>
+                                                    {/* Pause Button SVG */}
+                                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className="w-6 h-6">
+                                                        <path fillRule="evenodd" d="M6.75 5.25a.75.75 0 01.75-.75H9a.75.75 0 01.75.75v13.5a.75.75 0 01-.75.75H7.5a.75.75 0 01-.75-.75V5.25zm7.5 0a.75.75 0 01.75-.75h1.5a.75.75 0 01.75.75v13.5a.75.75 0 01-.75.75h-1.5a.75.75 0 01-.75-.75V5.25z" clipRule="evenodd" />
+                                                    </svg>
+                                                </button>
+                                                <div className="text-xs font-mono opacity-80 tracking-wider">
+                                                    LIVE CONTROL
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {/* Color Gradient Overlay (Fades in at end) */}
+                                        <div className="absolute inset-x-0 bottom-0 top-0 bg-gradient-to-tr from-indigo-500/20 via-transparent to-cyan-500/20 opacity-0 group-hover:opacity-100 transition-opacity duration-1000 pointer-events-none mix-blend-overlay"></div>
+                                    </div>
+
+                                </div>
+
+                                {/* Always Visible Sliders Container */}
+                                <div className="absolute bottom-12 left-1/2 -translate-x-1/2 w-[90%] max-w-[340px] z-40 bg-slate-900/40 backdrop-blur-md border border-white/10 p-3 rounded-xl flex flex-col sm:flex-row gap-4 shadow-xl">
+                                    {/* Speed Slider */}
+                                    <div className="flex-1 flex flex-col gap-2">
+                                        <div className="flex justify-between text-[9px] font-mono text-cyan-300 uppercase tracking-widest font-medium">
+                                            <span>Speed</span>
+                                            <span ref={speedValueRef} className="text-white">0.5x</span>
+                                        </div>
+                                        <div className="w-full h-1 bg-black/50 rounded-full border border-white/5 overflow-hidden">
+                                            <div ref={speedSliderRef} className="h-full bg-gradient-to-r from-cyan-500 to-indigo-500 rounded-full w-0 transition-none shadow-[0_0_8px_rgba(34,211,238,0.6)]"></div>
                                         </div>
                                     </div>
-                                    <div>
-                                        <div className="flex justify-between text-sm text-slate-400 mb-3"><span>Duration</span><span className="text-cyan-300 font-mono">{duration}s</span></div>
-                                        <div className="relative h-2 w-full bg-black/40 rounded-full border border-white/5">
-                                            {/* Visual Track */}
-                                            <div
-                                                className="absolute left-0 top-0 h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400 pointer-events-none transition-all duration-150"
-                                                style={{ width: `${(duration / 60) * 100}%` }}
-                                            >
-                                                <div className="absolute right-0 top-0 bottom-0 w-4 bg-white/30 blur-sm"></div>
-                                            </div>
-                                            {/* Invisible Native Input */}
-                                            <input
-                                                type="range"
-                                                min="1"
-                                                max="60"
-                                                value={duration}
-                                                onChange={(e) => setDuration(e.target.value)}
-                                                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                                            />
+
+                                    {/* Resolution Slider */}
+                                    <div className="flex-1 flex flex-col gap-2">
+                                        <div className="flex justify-between text-[9px] font-mono text-cyan-300 uppercase tracking-widest font-medium">
+                                            <span>Resolution</span>
+                                            <span ref={resolutionValueRef} className="text-white">480p</span>
+                                        </div>
+                                        <div className="w-full h-1 bg-black/50 rounded-full border border-white/5 overflow-hidden">
+                                            <div ref={resolutionSliderRef} className="h-full bg-gradient-to-r from-cyan-500 to-indigo-500 rounded-full w-0 transition-none shadow-[0_0_8px_rgba(34,211,238,0.6)]"></div>
                                         </div>
                                     </div>
                                 </div>
@@ -454,7 +681,7 @@ const LandingPage = () => {
                     <button onClick={() => navigate('/privacy', { state: { fromLandingPage: true } })} className="transition hover:text-white">Privacy</button>
                 </div>
             </div>
-        </div>
+        </div >
     );
 };
 

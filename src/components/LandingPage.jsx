@@ -373,28 +373,33 @@ const LandingPage = () => {
             <div className="relative z-10 mx-auto w-full max-w-6xl px-5 md:px-8">
                 <div className="flex flex-col">
 
-                    {/* Intro Feature */}
+                    {/* Intro Feature — Full-Width Cinematic Layout */}
                     <section ref={section1Ref} className="relative h-[350vh] w-full snap-start">
-                        <div className="sticky top-0 flex h-screen w-full flex-col items-center justify-center gap-10 md:flex-row md:even:flex-row-reverse px-5 md:px-8">
-                            <div className="flex-1 space-y-5 text-center md:text-left">
-                                <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
-                                    Create at the speed of thought.
+                        <div className="sticky top-0 flex h-screen w-full flex-col items-center justify-center overflow-hidden px-5 md:px-8">
+                            {/* Centered headline text — fades up as video takes over */}
+                            <div className="relative z-20 flex flex-col items-center text-center gap-4 mb-8">
+                                <p className="text-xs uppercase tracking-[0.28em] text-cyan-300/70">Step 1 — Imagine</p>
+                                <h2 className="text-4xl font-semibold tracking-tight md:text-6xl max-w-3xl leading-tight">
+                                    Create at the<br />
+                                    <span className="bg-gradient-to-r from-cyan-300 to-indigo-300 bg-clip-text text-transparent">speed of thought.</span>
                                 </h2>
-                                <p className="text-lg text-slate-400">
+                                <p className="text-base text-slate-400 max-w-xl mt-1">
                                     Turn any idea into a dynamic visual experience in seconds. Focus on your vision while our AI handles the complexity.
                                 </p>
                             </div>
-                            <div className="flex-1 p-4 w-full relative z-0 mt-20 md:mt-0">
-                                <div ref={mainCardRef} className="aspect-video w-full rounded-[2.5rem] border border-white/10 bg-gradient-to-br from-indigo-900/40 via-purple-900/20 to-cyan-900/40 flex flex-col items-center justify-center relative overflow-hidden shadow-2xl backdrop-blur-xl group transition-transform duration-700 ease-out [mask-image:-webkit-radial-gradient(white,black)] scale-[0.85] md:scale-90">
-                                    <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.05)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.05)_1px,transparent_1px)] bg-[size:40px_40px] opacity-30"></div>
 
-                                    {/* Floating Video Subject representation */}
-                                    <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-32 h-32 bg-cyan-400/20 rounded-full blur-2xl group-hover:scale-150 transition-transform duration-700"></div>
+                            {/* Edge-to-edge widescreen video card */}
+                            <div className="relative z-10 w-full max-w-5xl">
+                                <div ref={mainCardRef} className="w-full aspect-video rounded-2xl border border-white/10 bg-gradient-to-br from-indigo-900/40 via-purple-900/20 to-cyan-900/40 flex flex-col items-center justify-center relative overflow-hidden shadow-2xl backdrop-blur-xl group transition-all duration-700 ease-out scale-95 hover:scale-100">
+                                    <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.04)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.04)_1px,transparent_1px)] bg-[size:40px_40px] opacity-30"></div>
 
-                                    {/* Floating Prompt Input Mockup */}
-                                    <div ref={promptInputContainerRef} className="relative z-20 w-3/4 max-w-sm rounded-2xl bg-white/10 border border-white/20 p-3 shadow-2xl backdrop-blur-md transform translate-y-4 transition-all duration-700 ease-out">
+                                    {/* Ambient center glow */}
+                                    <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-64 h-64 bg-cyan-400/10 rounded-full blur-3xl group-hover:scale-150 transition-transform duration-700"></div>
+
+                                    {/* Prompt Input Mockup */}
+                                    <div ref={promptInputContainerRef} className="relative z-20 w-3/4 max-w-lg rounded-2xl bg-white/10 border border-white/20 p-4 shadow-2xl backdrop-blur-md transform transition-all duration-700 ease-out">
                                         <div className="flex items-center gap-3">
-                                            <div className="w-6 h-6 rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500 flex items-center justify-center">
+                                            <div className="w-7 h-7 rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500 flex items-center justify-center flex-shrink-0">
                                                 <div className="w-2 h-2 bg-white rounded-full animate-pulse"></div>
                                             </div>
                                             <div className="flex-1 flex items-center h-6">
@@ -404,195 +409,162 @@ const LandingPage = () => {
                                         </div>
                                     </div>
 
-                                    {/* Scroll-driven Video Player */}
+                                    {/* Corner labels */}
+                                    <div className="absolute top-4 left-5 text-[10px] font-mono text-white/30 uppercase tracking-widest">Live Preview</div>
+                                    <div className="absolute top-4 right-5 flex items-center gap-1.5">
+                                        <div className="w-2 h-2 rounded-full bg-red-500/60"></div>
+                                        <div className="w-2 h-2 rounded-full bg-yellow-400/60"></div>
+                                        <div className="w-2 h-2 rounded-full bg-cyan-400/60"></div>
+                                    </div>
+
+                                    {/* Scroll-driven Video takeover */}
                                     <video
                                         ref={scrollVideoRef}
                                         src="/video-1773689230835.mp4"
                                         muted
                                         loop
                                         playsInline
-                                        className="absolute inset-0 w-full h-full object-cover rounded-[2.5rem] opacity-0 scale-95 transition-all duration-700 pointer-events-none z-10"
+                                        className="absolute inset-0 w-full h-full object-cover rounded-2xl opacity-0 scale-95 transition-all duration-700 pointer-events-none z-10"
                                     />
                                 </div>
+                                {/* Subtle bottom glow */}
+                                <div className="absolute -bottom-12 left-1/2 -translate-x-1/2 w-3/4 h-24 bg-indigo-500/20 blur-3xl rounded-full pointer-events-none"></div>
                             </div>
                         </div>
                     </section>
 
-                    {/* Feature 2: Questionnaire */}
+                    {/* Feature 2: Questionnaire — Centered Stack Layout */}
                     <section ref={section2Ref} className="relative h-[400vh] w-full snap-start">
-                        <div className="sticky top-0 flex h-screen w-full flex-col items-center justify-center gap-10 md:flex-row md:even:flex-row-reverse px-5 md:px-8">
-                            <div className="flex-1 space-y-5 text-center md:text-left">
-                                <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
-                                    Not sure where to start?
-                                </h2>
-                                <p className="text-lg text-slate-400">
-                                    Scroll through our use cases. Our AI will guide you through templates tailored to your specific needs.
-                                </p>
+                        <div className="sticky top-0 flex h-screen w-full flex-col items-start justify-center gap-6 px-5 md:px-8">
+                            {/* Top caption — small, centered, above cards */}
+                            <div className="w-full text-center mb-2">
+                                <p className="text-xs uppercase tracking-[0.28em] text-indigo-400/80 mb-2">Step 2 — Choose Your Path</p>
+                                <h2 className="text-3xl font-semibold tracking-tight md:text-4xl">Not sure where to start?</h2>
+                                <p className="text-sm text-slate-500 mt-2 max-w-lg mx-auto">Scroll through our use cases — AI will guide you.</p>
                             </div>
-                            <div className="flex-1 p-4 w-full relative">
-                                <div className="absolute -left-4 top-10 h-48 w-48 rounded-full bg-indigo-500/20 blur-3xl"></div>
-                                <div className="min-h-[500px] w-full rounded-[2.5rem] border border-white/10 bg-black/40 p-10 shadow-2xl backdrop-blur-xl flex flex-col justify-center overflow-hidden">
-                                    <div className="space-y-6 w-full">
-                                        {questionnaireOptions.map((option) => (
-                                            <div
-                                                key={option}
-                                                className={`group relative w-full transition-all duration-700 ease-in-out overflow-hidden rounded-[2rem] border ${selectedOption === option
-                                                    ? 'h-96 bg-indigo-500/20 border-indigo-500/50 shadow-[0_0_40px_rgba(99,102,241,0.2)]'
-                                                    : selectedOption === null
-                                                        ? 'h-20 bg-white/10 border-white/20 opacity-90'
-                                                        : 'h-20 bg-white/5 border-white/10 opacity-30 scale-[0.98]'
-                                                    }`}
-                                            >
-                                                <div className={`absolute top-0 left-0 right-0 h-20 flex items-center justify-between px-10 z-20 transition-all duration-500 ${selectedOption === option ? 'bg-black/60 backdrop-blur-md border-b border-white/5' : ''}`}>
 
-                                                    <span className={`text-lg font-medium transition-colors ${selectedOption === option ? 'text-indigo-100' : selectedOption === null ? 'text-white/80' : 'text-white/60'}`}>
-                                                        For {option}
+                            {/* Full-width accordion cards */}
+                            <div className="w-full space-y-3">
+                                {questionnaireOptions.map((option) => (
+                                    <div
+                                        key={option}
+                                        className={`group relative w-full transition-all duration-700 ease-in-out overflow-hidden rounded-2xl border ${selectedOption === option
+                                            ? 'h-72 bg-indigo-500/10 border-indigo-500/40 shadow-[0_0_40px_rgba(99,102,241,0.15)]'
+                                            : selectedOption === null
+                                                ? 'h-14 bg-white/5 border-white/10 opacity-90'
+                                                : 'h-14 bg-white/[0.03] border-white/5 opacity-40 scale-[0.99]'
+                                            }`}
+                                    >
+                                        <div className={`absolute top-0 left-0 right-0 h-14 flex items-center justify-between px-6 z-20 transition-all duration-500 ${selectedOption === option ? 'border-b border-white/5' : ''}`}>
+                                            <span className={`text-sm font-medium tracking-wide transition-colors ${selectedOption === option ? 'text-indigo-200' : 'text-white/60'}`}>
+                                                {option}
+                                            </span>
+                                            {selectedOption === option && (
+                                                <div className="flex items-center gap-1.5">
+                                                    <div className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse"></div>
+                                                    <span className="text-[10px] uppercase tracking-[0.2em] text-cyan-400 font-bold">Active</span>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        {/* Video Preview Container */}
+                                        <div className={`absolute bottom-4 left-6 right-6 top-16 rounded-xl border border-white/10 bg-slate-900/60 transition-all duration-700 ease-out overflow-hidden z-10 ${selectedOption === option ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-4 scale-95'}`}>
+                                            <div className="absolute inset-0 bg-gradient-to-br from-indigo-500/10 to-cyan-500/10"></div>
+                                            {questionnaireVideos[option] && (
+                                                <video
+                                                    key={`${option}-${selectedOption}`}
+                                                    src={questionnaireVideos[option]}
+                                                    muted loop playsInline autoPlay
+                                                    className="absolute inset-0 w-full h-full object-cover z-20 transition-opacity duration-700"
+                                                    onCanPlay={(e) => { e.target.style.opacity = '1'; }}
+                                                    onError={(e) => {
+                                                        e.target.parentElement.querySelector('.video-loader').style.display = 'flex';
+                                                        e.target.style.display = 'none';
+                                                    }}
+                                                />
+                                            )}
+                                            <div className="video-loader absolute inset-0 flex items-center justify-center z-10">
+                                                <div className="flex flex-col items-center gap-3 p-8 text-center">
+                                                    <div className="w-8 h-8 border-2 border-indigo-500/30 border-t-indigo-500 rounded-full animate-spin"></div>
+                                                    <span className="block text-xs text-white/30 uppercase tracking-[0.2em] font-bold">
+                                                        {questionnaireVideos[option] ? 'Loading...' : 'Preview Coming Soon'}
                                                     </span>
-                                                    {selectedOption === option && (
-                                                        <div className="flex items-center gap-2">
-                                                            <div className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></div>
-                                                            <span className="text-xs uppercase tracking-[0.2em] text-cyan-400 font-bold">Active</span>
-                                                        </div>
-                                                    )}
                                                 </div>
-
-
-                                                {/* Video Placeholder Container */}
-                                                <div
-                                                    className={`absolute bottom-6 left-10 right-10 top-24 rounded-3xl border border-white/10 bg-slate-900/60 transition-all duration-700 ease-out overflow-hidden z-10 ${selectedOption === option ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-10 scale-95'
-                                                        }`}
-                                                >
-                                                    <div className="absolute inset-0 bg-gradient-to-br from-indigo-500/10 to-cyan-500/10"></div>
-
-                                                    {questionnaireVideos[option] && (
-                                                        <video
-                                                            key={`${option}-${selectedOption}`}
-                                                            src={questionnaireVideos[option]}
-                                                            muted
-                                                            loop
-                                                            playsInline
-                                                            autoPlay
-                                                            className="absolute inset-0 w-full h-full object-cover z-20 transition-opacity duration-700"
-                                                            onCanPlay={(e) => {
-                                                                e.target.style.opacity = '1';
-                                                            }}
-                                                            onError={(e) => {
-                                                                e.target.parentElement.querySelector('.video-loader').style.display = 'flex';
-                                                                e.target.style.display = 'none';
-                                                            }}
-                                                        />
-                                                    )}
-
-                                                    {/* Fallback / Loading State */}
-                                                    <div className="video-loader absolute inset-0 flex items-center justify-center z-10">
-                                                        <div className="flex flex-col items-center gap-4 p-8 text-center">
-                                                            <div className="w-12 h-12 border-2 border-indigo-500/30 border-t-indigo-500 rounded-full animate-spin"></div>
-                                                            <div className="space-y-1">
-                                                                <span className="block text-xs text-white/40 uppercase tracking-[0.2em] font-bold">
-                                                                    {questionnaireVideos[option] ? 'Initializing Video...' : 'Preview Coming Soon'}
-                                                                </span>
-                                                                {questionnaireVideos[option] && (
-                                                                    <span className="block text-[10px] text-white/20 italic">
-                                                                        Target File: {questionnaireVideos[option].replace('/', '')}
-                                                                    </span>
-                                                                )}
-                                                            </div>
-                                                        </div>
-                                                    </div>
-
-
-                                                    {/* Subtle Edge Glow */}
-                                                    <div className="absolute inset-0 border border-white/5 rounded-3xl pointer-events-none"></div>
-                                                </div>
-
                                             </div>
-                                        ))}
+                                            <div className="absolute inset-0 border border-white/5 rounded-xl pointer-events-none"></div>
+                                        </div>
                                     </div>
-                                </div>
-
+                                ))}
                             </div>
                         </div>
                     </section>
 
 
-                    {/* Feature 3: Image to Video */}
+                    {/* Feature 3: Image to Video — Asymmetric Editorial Layout */}
                     <section ref={section3Ref} className="relative h-[250vh] w-full snap-start">
-                        <div className="sticky top-0 flex h-screen w-full flex-col items-center justify-center gap-10 md:flex-row md:even:flex-row-reverse px-5 md:px-8">
-                            <div className="flex-1 space-y-5 text-center md:text-left">
-                                <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
-                                    Breathe life into your photos.
-                                </h2>
-                                <p className="text-lg text-slate-400">
-                                    Upload an image and let advanced generation technology expand it with stunning motion and cinematic effects.
-                                </p>
-                            </div>
-                            <div className="flex-[1.3] lg:flex-[1.5] p-4 w-full h-[400px] lg:h-[500px] flex gap-4 relative">
-                                {/* Base container with smooth rounded corners */}
-                                <div className="absolute inset-4 rounded-[2.5rem] bg-gradient-to-br from-[#0b1529] to-slate-900 border border-white/10 overflow-hidden shadow-2xl group flex items-center justify-center">
-
-                                    {/* Abstract Grid Background */}
-                                    <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.02)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.02)_1px,transparent_1px)] bg-[size:16px_16px]"></div>
-
-                                    {/* The "Image" that transforms into "Video" */}
-                                    <div
-                                        ref={section3ExpandRef}
-                                        className="relative w-40 h-40 bg-gradient-to-tr from-indigo-500/40 to-cyan-500/40 rounded-3xl border border-white/20 shadow-lg transition-all duration-[800ms] ease-out flex flex-col items-center justify-center overflow-hidden"
-                                    >
-                                        <video
-                                            ref={videoRef}
-                                            src="/48a92250-ec9f-4052-b26f-f4feb50d129e.mp4"
-                                            muted
-                                            loop
-                                            playsInline
-                                            className="absolute inset-0 w-full h-full object-cover rounded-3xl transition-all duration-[800ms] ease-out mix-blend-overlay opacity-70"
-                                        />
-
-                                        {/* "Video" scanning effect and content */}
-                                        <div className="absolute inset-0 transition-opacity duration-[800ms] pointer-events-none" style={{ opacity: videoRef.current && videoRef.current.style.opacity === '1' ? 1 : 0 }}>
-                                            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent"></div>
-
-                                            {/* Scanning Line Animation */}
-                                            <div className="absolute top-0 left-0 right-0 h-24 bg-gradient-to-b from-transparent to-cyan-400/20 translate-y-[-100%] group-hover:animate-[scan_2s_ease-in-out_infinite]">
-                                                <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-cyan-400 shadow-[0_0_15px_rgba(34,211,238,1)]"></div>
+                        <div className="sticky top-0 h-screen w-full overflow-hidden">
+                            {/* Large visual panel — takes ~60% right */}
+                            <div className="absolute inset-0 left-0 md:left-[38%] rounded-none md:rounded-l-[3rem] bg-gradient-to-br from-[#0b1529] to-slate-900 border-l border-white/5 overflow-hidden shadow-2xl group flex items-center justify-center">
+                                <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.02)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.02)_1px,transparent_1px)] bg-[size:16px_16px]"></div>
+                                {/* Ambient glow behind expanding block */}
+                                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                                    <div className="w-72 h-72 rounded-full bg-cyan-500/5 blur-3xl"></div>
+                                </div>
+                                {/* The expanding image-to-video block */}
+                                <div
+                                    ref={section3ExpandRef}
+                                    className="relative w-40 h-40 bg-gradient-to-tr from-indigo-500/40 to-cyan-500/40 rounded-3xl border border-white/20 shadow-lg transition-all duration-[800ms] ease-out flex flex-col items-center justify-center overflow-hidden"
+                                >
+                                    <video
+                                        ref={videoRef}
+                                        src="/48a92250-ec9f-4052-b26f-f4feb50d129e.mp4"
+                                        muted loop playsInline
+                                        className="absolute inset-0 w-full h-full object-cover rounded-3xl transition-all duration-[800ms] ease-out mix-blend-overlay opacity-70"
+                                    />
+                                    <div className="absolute inset-0 transition-opacity duration-[800ms] pointer-events-none" style={{ opacity: videoRef.current && videoRef.current.style.opacity === '1' ? 1 : 0 }}>
+                                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent"></div>
+                                        <div className="absolute top-0 left-0 right-0 h-24 bg-gradient-to-b from-transparent to-cyan-400/20 translate-y-[-100%] group-hover:animate-[scan_2s_ease-in-out_infinite]">
+                                            <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-cyan-400 shadow-[0_0_15px_rgba(34,211,238,1)]"></div>
+                                        </div>
+                                        <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between">
+                                            <div className="flex gap-2">
+                                                <div className="w-8 h-8 rounded-full bg-white/20 backdrop-blur-md flex items-center justify-center border border-white/10">
+                                                    <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse"></div>
+                                                </div>
                                             </div>
-
-                                            {/* Mock Video Elements */}
-                                            <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between">
-                                                <div className="flex gap-2">
-                                                    <div className="w-8 h-8 rounded-full bg-white/20 backdrop-blur-md flex items-center justify-center border border-white/10">
-                                                        <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse"></div>
-                                                    </div>
-                                                </div>
-                                                <div className="h-1.5 w-1/3 bg-white/20 rounded-full overflow-hidden">
-                                                    <div className="h-full bg-cyan-400 w-full animate-pulse"></div>
-                                                </div>
+                                            <div className="h-1.5 w-1/3 bg-white/20 rounded-full overflow-hidden">
+                                                <div className="h-full bg-cyan-400 w-full animate-pulse"></div>
                                             </div>
                                         </div>
                                     </div>
-
                                 </div>
+                                {/* Corner watermark */}
+                                <div className="absolute top-5 left-5 text-[10px] font-mono text-white/20 uppercase tracking-widest">Image → Video</div>
+                            </div>
+
+                            {/* Small text block — pinned bottom-left */}
+                            <div className="absolute bottom-16 left-0 md:left-0 w-full md:w-[38%] px-8 md:px-10 flex flex-col gap-3 z-10">
+                                <p className="text-xs uppercase tracking-[0.28em] text-cyan-300/60">Step 3 — Animate</p>
+                                <h2 className="text-2xl md:text-3xl font-semibold tracking-tight leading-snug">
+                                    Breathe life<br />into your photos.
+                                </h2>
+                                <p className="text-sm text-slate-500 max-w-xs">
+                                    Upload an image and let AI expand it with stunning motion and cinematic effects.
+                                </p>
                             </div>
                         </div>
                     </section>
 
-                    {/* Feature 4: Control */}
+                    {/* Feature 4: Control — Video-First Full-Center Layout */}
                     <section ref={section4Ref} className="relative h-[250vh] w-full snap-start">
-                        <div className="sticky top-0 flex h-screen w-full flex-col items-center justify-center gap-10 md:flex-row md:even:flex-row-reverse px-5 md:px-8">
-                            <div className="flex-1 space-y-5 text-center md:text-left">
-                                <h2 className="text-3xl font-semibold tracking-tight md:text-5xl">
-                                    Imagine it. Control it.
-                                </h2>
-                                <p className="text-lg text-slate-400">
-                                    Stay in control of length, resolution, and style. Our intuitive tools give you layout flexibility while the AI handles the heavy lifting.
-                                </p>
-                            </div>
-                            <div className="flex-[1.3] lg:flex-[1.5] p-4 w-full h-[400px] lg:h-[500px] flex gap-4 relative">
-                                <div className="absolute inset-4 rounded-[2.5rem] bg-[#0b1529]/60 border border-white/10 shadow-2xl backdrop-blur-xl overflow-hidden flex items-center justify-center p-8">
+                        <div className="sticky top-0 flex h-screen w-full flex-col items-center justify-center gap-0 overflow-hidden px-5 md:px-8">
 
-                                    {/* Abstract Grid Background */}
+                            {/* Video player centered, takes most of vertical space */}
+                            <div className="relative w-full max-w-4xl flex-1 flex items-center justify-center">
+                                <div className="relative w-full rounded-[2.5rem] bg-[#0b1529]/60 border border-white/10 shadow-2xl backdrop-blur-xl overflow-hidden" style={{ minHeight: '360px', maxHeight: '65vh' }}>
                                     <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.02)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.02)_1px,transparent_1px)] bg-[size:16px_16px]"></div>
 
-                                    {/* Expanding Video Container */}
+                                    {/* Expanding Video */}
                                     <div
                                         ref={section4ExpandRef}
                                         className="absolute z-30 w-40 h-40 bg-slate-800 rounded-3xl border border-white/20 shadow-2xl transition-all duration-300 ease-out flex flex-col justify-end overflow-hidden"
@@ -601,52 +573,43 @@ const LandingPage = () => {
                                         <video
                                             ref={imagineVideoRef}
                                             src="/video-1774447591328.mp4"
-                                            muted
-                                            loop
-                                            playsInline
+                                            muted loop playsInline
                                             onTimeUpdate={(e) => setVideoProgress((e.target.currentTime / (e.target.duration || 1)) * 100)}
                                             className="absolute inset-0 w-full h-full object-cover rounded-none transition-all duration-300 ease-out opacity-0 pointer-events-none object-center"
                                         />
-
-                                        {/* Video Player UI Overlay */}
+                                        {/* Video Player overlay */}
                                         <div className="relative z-40 w-full p-4 lg:p-6 bg-gradient-to-t from-black/90 via-black/40 to-transparent flex flex-col gap-3 transition-opacity duration-75" style={{ opacity: 'var(--ui-opacity)' }}>
-
-
-
-                                            {/* Progress Bar */}
-                                            <div className="w-full h-1.5 bg-white/20 rounded-full overflow-hidden cursor-pointer relative group-hover:h-2 transition-all">
-                                                <div
-                                                    className="absolute top-0 left-0 h-full bg-cyan-500 rounded-full transition-none"
-                                                    style={{ width: `${videoProgress}%` }}
-                                                ></div>
+                                            <div className="w-full h-1.5 bg-white/20 rounded-full overflow-hidden cursor-pointer relative">
+                                                <div className="absolute top-0 left-0 h-full bg-cyan-500 rounded-full transition-none" style={{ width: `${videoProgress}%` }}></div>
                                             </div>
-                                            {/* Controls */}
                                             <div className="flex items-center gap-4 text-white">
                                                 <button className="hover:text-cyan-400 transition ml-1" onClick={() => {
                                                     if (imagineVideoRef.current && imagineVideoRef.current.paused) imagineVideoRef.current.play();
                                                     else if (imagineVideoRef.current) imagineVideoRef.current.pause();
                                                 }}>
-                                                    {/* Pause Button SVG */}
                                                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className="w-6 h-6">
                                                         <path fillRule="evenodd" d="M6.75 5.25a.75.75 0 01.75-.75H9a.75.75 0 01.75.75v13.5a.75.75 0 01-.75.75H7.5a.75.75 0 01-.75-.75V5.25zm7.5 0a.75.75 0 01.75-.75h1.5a.75.75 0 01.75.75v13.5a.75.75 0 01-.75.75h-1.5a.75.75 0 01-.75-.75V5.25z" clipRule="evenodd" />
                                                     </svg>
                                                 </button>
-                                                <div className="text-xs font-mono opacity-80 tracking-wider">
-                                                    LIVE CONTROL
-                                                </div>
+                                                <div className="text-xs font-mono opacity-80 tracking-wider">LIVE CONTROL</div>
                                             </div>
                                         </div>
-
-                                        {/* Color Gradient Overlay (Fades in at end) */}
                                         <div className="absolute inset-x-0 bottom-0 top-0 bg-gradient-to-tr from-indigo-500/20 via-transparent to-cyan-500/20 opacity-0 group-hover:opacity-100 transition-opacity duration-1000 pointer-events-none mix-blend-overlay"></div>
                                     </div>
-
                                 </div>
+                            </div>
 
-                                {/* Always Visible Sliders Container */}
-                                <div className="absolute bottom-12 left-1/2 -translate-x-1/2 w-[90%] max-w-[340px] z-40 bg-slate-900/40 backdrop-blur-md border border-white/10 p-3 rounded-xl flex flex-col sm:flex-row gap-4 shadow-xl">
+                            {/* Status bar below video — text + sliders in one row */}
+                            <div className="w-full max-w-4xl flex flex-col sm:flex-row items-center gap-4 sm:gap-8 py-5 border-t border-white/5 mt-4">
+                                {/* Text */}
+                                <div className="flex-1 text-left">
+                                    <p className="text-[10px] uppercase tracking-[0.25em] text-cyan-400/70 mb-1">Step 4 — Control</p>
+                                    <h2 className="text-xl font-semibold tracking-tight">Imagine it. Control it.</h2>
+                                </div>
+                                {/* Sliders */}
+                                <div className="flex-1 flex gap-6">
                                     {/* Speed Slider */}
-                                    <div className="flex-1 flex flex-col gap-2">
+                                    <div className="flex-1 flex flex-col gap-1.5">
                                         <div className="flex justify-between text-[9px] font-mono text-cyan-300 uppercase tracking-widest font-medium">
                                             <span>Speed</span>
                                             <span ref={speedValueRef} className="text-white">0.5x</span>
@@ -655,9 +618,8 @@ const LandingPage = () => {
                                             <div ref={speedSliderRef} className="h-full bg-gradient-to-r from-cyan-500 to-indigo-500 rounded-full w-0 transition-none shadow-[0_0_8px_rgba(34,211,238,0.6)]"></div>
                                         </div>
                                     </div>
-
                                     {/* Resolution Slider */}
-                                    <div className="flex-1 flex flex-col gap-2">
+                                    <div className="flex-1 flex flex-col gap-1.5">
                                         <div className="flex justify-between text-[9px] font-mono text-cyan-300 uppercase tracking-widest font-medium">
                                             <span>Resolution</span>
                                             <span ref={resolutionValueRef} className="text-white">480p</span>

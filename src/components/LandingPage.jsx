@@ -376,21 +376,21 @@ const LandingPage = () => {
                     {/* Intro Feature — Full-Width Cinematic Layout */}
                     <section ref={section1Ref} className="relative h-[350vh] w-full snap-start">
                         <div className="sticky top-0 flex h-screen w-full flex-col items-center justify-center overflow-hidden px-5 md:px-8">
-                            {/* Centered headline text — fades up as video takes over */}
-                            <div className="relative z-20 flex flex-col items-center text-center gap-4 mb-8">
+                            {/* Centered headline text */}
+                            <div className="relative z-20 flex flex-col items-center text-center gap-2 mb-5">
                                 <p className="text-xs uppercase tracking-[0.28em] text-cyan-300/70">Step 1 — Imagine</p>
-                                <h2 className="text-4xl font-semibold tracking-tight md:text-6xl max-w-3xl leading-tight">
-                                    Create at the<br />
+                                <h2 className="text-3xl font-semibold tracking-tight md:text-4xl max-w-2xl leading-tight">
+                                    Create at the{" "}
                                     <span className="bg-gradient-to-r from-cyan-300 to-indigo-300 bg-clip-text text-transparent">speed of thought.</span>
                                 </h2>
-                                <p className="text-base text-slate-400 max-w-xl mt-1">
-                                    Turn any idea into a dynamic visual experience in seconds. Focus on your vision while our AI handles the complexity.
+                                <p className="text-sm text-slate-400 max-w-md">
+                                    Turn any idea into a dynamic visual experience in seconds.
                                 </p>
                             </div>
 
-                            {/* Edge-to-edge widescreen video card */}
-                            <div className="relative z-10 w-full max-w-5xl">
-                                <div ref={mainCardRef} className="w-full aspect-video rounded-2xl border border-white/10 bg-gradient-to-br from-indigo-900/40 via-purple-900/20 to-cyan-900/40 flex flex-col items-center justify-center relative overflow-hidden shadow-2xl backdrop-blur-xl group transition-all duration-700 ease-out scale-95 hover:scale-100">
+                            {/* Widescreen video card — constrained size */}
+                            <div className="relative z-10 w-full max-w-2xl">
+                                <div ref={mainCardRef} className="w-full aspect-video rounded-2xl border border-white/10 bg-gradient-to-br from-indigo-900/40 via-purple-900/20 to-cyan-900/40 flex flex-col items-center justify-center relative overflow-hidden shadow-xl backdrop-blur-xl group transition-all duration-700 ease-out scale-95 hover:scale-100">
                                     <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.04)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.04)_1px,transparent_1px)] bg-[size:40px_40px] opacity-30"></div>
 
                                     {/* Ambient center glow */}
@@ -433,65 +433,50 @@ const LandingPage = () => {
                         </div>
                     </section>
 
-                    {/* Feature 2: Questionnaire — Centered Stack Layout */}
+                    {/* Feature 2: Questionnaire — 2x2 Video Grid Layout */}
                     <section ref={section2Ref} className="relative h-[400vh] w-full snap-start">
-                        <div className="sticky top-0 flex h-screen w-full flex-col items-start justify-center gap-6 px-5 md:px-8">
-                            {/* Top caption — small, centered, above cards */}
-                            <div className="w-full text-center mb-2">
-                                <p className="text-xs uppercase tracking-[0.28em] text-indigo-400/80 mb-2">Step 2 — Choose Your Path</p>
-                                <h2 className="text-3xl font-semibold tracking-tight md:text-4xl">Not sure where to start?</h2>
-                                <p className="text-sm text-slate-500 mt-2 max-w-lg mx-auto">Scroll through our use cases — AI will guide you.</p>
+                        <div className="sticky top-0 flex h-screen w-full flex-col items-center justify-center gap-5 px-5 md:px-8">
+                            {/* Top caption */}
+                            <div className="w-full text-center">
+                                <p className="text-xs uppercase tracking-[0.28em] text-indigo-400/80 mb-1">Step 2 — Choose Your Path</p>
+                                <h2 className="text-2xl font-semibold tracking-tight md:text-3xl">Not sure where to start?</h2>
+                                <p className="text-xs text-slate-500 mt-1">Scroll to cycle — AI will guide you.</p>
                             </div>
 
-                            {/* Full-width accordion cards */}
-                            <div className="w-full space-y-3">
+                            {/* 2x2 video grid — all 4 previews always visible */}
+                            <div className="w-full grid grid-cols-2 gap-3 max-w-3xl">
                                 {questionnaireOptions.map((option) => (
                                     <div
                                         key={option}
-                                        className={`group relative w-full transition-all duration-700 ease-in-out overflow-hidden rounded-2xl border ${selectedOption === option
-                                            ? 'h-72 bg-indigo-500/10 border-indigo-500/40 shadow-[0_0_40px_rgba(99,102,241,0.15)]'
-                                            : selectedOption === null
-                                                ? 'h-14 bg-white/5 border-white/10 opacity-90'
-                                                : 'h-14 bg-white/[0.03] border-white/5 opacity-40 scale-[0.99]'
+                                        className={`relative rounded-xl border overflow-hidden transition-all duration-500 ${selectedOption === option
+                                                ? 'border-indigo-500/50 shadow-[0_0_20px_rgba(99,102,241,0.2)] scale-[1.02]'
+                                                : 'border-white/10 opacity-50 scale-[0.99]'
                                             }`}
                                     >
-                                        <div className={`absolute top-0 left-0 right-0 h-14 flex items-center justify-between px-6 z-20 transition-all duration-500 ${selectedOption === option ? 'border-b border-white/5' : ''}`}>
-                                            <span className={`text-sm font-medium tracking-wide transition-colors ${selectedOption === option ? 'text-indigo-200' : 'text-white/60'}`}>
-                                                {option}
-                                            </span>
-                                            {selectedOption === option && (
-                                                <div className="flex items-center gap-1.5">
-                                                    <div className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse"></div>
-                                                    <span className="text-[10px] uppercase tracking-[0.2em] text-cyan-400 font-bold">Active</span>
-                                                </div>
-                                            )}
-                                        </div>
-
-                                        {/* Video Preview Container */}
-                                        <div className={`absolute bottom-4 left-6 right-6 top-16 rounded-xl border border-white/10 bg-slate-900/60 transition-all duration-700 ease-out overflow-hidden z-10 ${selectedOption === option ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-4 scale-95'}`}>
-                                            <div className="absolute inset-0 bg-gradient-to-br from-indigo-500/10 to-cyan-500/10"></div>
+                                        {/* 16:9 aspect ratio container */}
+                                        <div className="aspect-video w-full relative bg-slate-900">
                                             {questionnaireVideos[option] && (
                                                 <video
                                                     key={`${option}-${selectedOption}`}
                                                     src={questionnaireVideos[option]}
                                                     muted loop playsInline autoPlay
-                                                    className="absolute inset-0 w-full h-full object-cover z-20 transition-opacity duration-700"
+                                                    className="absolute inset-0 w-full h-full object-cover"
                                                     onCanPlay={(e) => { e.target.style.opacity = '1'; }}
-                                                    onError={(e) => {
-                                                        e.target.parentElement.querySelector('.video-loader').style.display = 'flex';
-                                                        e.target.style.display = 'none';
-                                                    }}
+                                                    onError={(e) => { e.target.style.display = 'none'; }}
                                                 />
                                             )}
-                                            <div className="video-loader absolute inset-0 flex items-center justify-center z-10">
-                                                <div className="flex flex-col items-center gap-3 p-8 text-center">
-                                                    <div className="w-8 h-8 border-2 border-indigo-500/30 border-t-indigo-500 rounded-full animate-spin"></div>
-                                                    <span className="block text-xs text-white/30 uppercase tracking-[0.2em] font-bold">
-                                                        {questionnaireVideos[option] ? 'Loading...' : 'Preview Coming Soon'}
-                                                    </span>
+                                            {/* Active overlay badge */}
+                                            {selectedOption === option && (
+                                                <div className="absolute top-2 right-2 flex items-center gap-1 bg-black/60 backdrop-blur-sm rounded-full px-2 py-1">
+                                                    <div className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse"></div>
+                                                    <span className="text-[9px] uppercase tracking-widest text-cyan-300 font-bold">Active</span>
                                                 </div>
-                                            </div>
-                                            <div className="absolute inset-0 border border-white/5 rounded-xl pointer-events-none"></div>
+                                            )}
+                                        </div>
+                                        {/* Label below video */}
+                                        <div className={`px-3 py-2 text-xs font-medium tracking-wide transition-colors ${selectedOption === option ? 'text-indigo-200 bg-indigo-500/10' : 'text-white/40 bg-black/20'
+                                            }`}>
+                                            {option}
                                         </div>
                                     </div>
                                 ))}

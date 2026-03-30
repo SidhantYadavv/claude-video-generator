@@ -22,10 +22,6 @@ const ClerkWithRoutes = () => {
       navigate={(to) => navigate(to)}
       signInUrl="/sign-in"
       signUpUrl="/sign-up"
-      signInForceRedirectUrl="/create"
-      signInFallbackRedirectUrl="/create"
-      signUpForceRedirectUrl="/create"
-      signUpFallbackRedirectUrl="/create"
       afterSignOutUrl="/"
       {...(clerkDomain ? { domain: clerkDomain } : {})}
       {...(clerkProxyUrl ? { proxyUrl: clerkProxyUrl } : {})}

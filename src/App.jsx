@@ -87,7 +87,6 @@ function App() {
               routing="path"
               path="/sign-in"
               signUpUrl="/sign-up"
-              forceRedirectUrl="/create"
               fallbackRedirectUrl="/create"
             />
           </div>
@@ -101,7 +100,6 @@ function App() {
               routing="path"
               path="/sign-up"
               signInUrl="/sign-in"
-              forceRedirectUrl="/create"
               fallbackRedirectUrl="/create"
             />
           </div>

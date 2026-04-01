@@ -384,7 +384,7 @@ const LandingPage = () => {
                                     <span className="bg-gradient-to-r from-cyan-300 to-indigo-300 bg-clip-text text-transparent">speed of thought.</span>
                                 </h2>
                                 <p className="text-sm text-slate-400 max-w-md">
-                                    Turn any idea into a dynamic visual experience in seconds.
+                                    Our AI agents turn your ideas into dynamic visual experiences in seconds. Describe what you want, and the agents generate rich, on‑brand visuals with style, motion, and detail.
                                 </p>
                             </div>
 
@@ -439,8 +439,8 @@ const LandingPage = () => {
                             {/* Top caption */}
                             <div className="w-full text-center">
                                 <p className="text-xs uppercase tracking-[0.28em] text-indigo-400/80 mb-1">Step 2 — Choose Your Path</p>
-                                <h2 className="text-2xl font-semibold tracking-tight md:text-3xl">Not sure where to start?</h2>
-                                <p className="text-xs text-slate-500 mt-1">Scroll to cycle — AI will guide you.</p>
+                                <h2 className="text-2xl font-semibold tracking-tight md:text-3xl">Discover your creative path.</h2>
+                                <p className="text-xs text-slate-500 mt-1 max-w-lg mx-auto">Not sure where to start? Our agents guide you. They interpret your intent, suggest directions, and surface options—so you can explore concepts fast without staring at a blank canvas.</p>
                             </div>
 
                             {/* 2x2 video grid — all 4 previews always visible */}
@@ -449,8 +449,8 @@ const LandingPage = () => {
                                     <div
                                         key={option}
                                         className={`relative rounded-xl border overflow-hidden transition-all duration-500 ${selectedOption === option
-                                                ? 'border-indigo-500/50 shadow-[0_0_20px_rgba(99,102,241,0.2)] scale-[1.02]'
-                                                : 'border-white/10 opacity-50 scale-[0.99]'
+                                            ? 'border-indigo-500/50 shadow-[0_0_20px_rgba(99,102,241,0.2)] scale-[1.02]'
+                                            : 'border-white/10 opacity-50 scale-[0.99]'
                                             }`}
                                     >
                                         {/* 16:9 aspect ratio container */}
@@ -531,10 +531,10 @@ const LandingPage = () => {
                             <div className="absolute bottom-16 left-0 md:left-0 w-full md:w-[38%] px-8 md:px-10 flex flex-col gap-3 z-10">
                                 <p className="text-xs uppercase tracking-[0.28em] text-cyan-300/60">Step 3 — Animate</p>
                                 <h2 className="text-2xl md:text-3xl font-semibold tracking-tight leading-snug">
-                                    Breathe life<br />into your photos.
+                                    Animate and enhance<br />your images.
                                 </h2>
                                 <p className="text-sm text-slate-500 max-w-xs">
-                                    Upload an image and let AI expand it with stunning motion and cinematic effects.
+                                    Upload a photo and let our AI agents breathe life into it. They add motion, depth, and cinematic effects, transforming static images into immersive, scroll‑stopping visuals.
                                 </p>
                             </div>
                         </div>
@@ -589,7 +589,8 @@ const LandingPage = () => {
                                 {/* Text */}
                                 <div className="flex-1 text-left">
                                     <p className="text-[10px] uppercase tracking-[0.25em] text-cyan-400/70 mb-1">Step 4 — Control</p>
-                                    <h2 className="text-xl font-semibold tracking-tight">Imagine it. Control it.</h2>
+                                    <h2 className="text-xl font-semibold tracking-tight">Stay in control of every detail.</h2>
+                                    <p className="text-xs text-slate-500 mt-1 max-w-xs">You imagine it, our agents respond. Fine‑tune motion, framing, pacing, and style in real time—keeping you fully in control while the AI does the heavy lifting.</p>
                                 </div>
                                 {/* Sliders */}
                                 <div className="flex-1 flex gap-6">

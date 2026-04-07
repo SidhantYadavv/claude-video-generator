@@ -186,8 +186,8 @@ const stripeWebhookSecret = String(process.env.STRIPE_WEBHOOK_SECRET || '').trim
 const hasValidStripeSecretKey = /^sk_(test|live)_/.test(stripeSecretKey);
 const stripe = hasValidStripeSecretKey
   ? new Stripe(stripeSecretKey, {
-      apiVersion: '2024-06-20',
-    })
+    apiVersion: '2024-06-20',
+  })
   : null;
 const stripeConfigError = !stripeSecretKey
   ? 'Stripe is not configured on server'
@@ -2183,7 +2183,7 @@ const collectDundasVisualReferences = async ({
             ? 'stock'
             : source === 'emergency_fallback'
               ? 'fallback'
-          : extractDomainFromUrl(resolvedUrl) || item.domain || extractDomainFromUrl(directImageUrl);
+              : extractDomainFromUrl(resolvedUrl) || item.domain || extractDomainFromUrl(directImageUrl);
     return {
       rank: index + 1,
       title: item.title || `Reference ${index + 1}`,
@@ -2472,15 +2472,15 @@ const buildFirstFramePrompt = ({
   const variantLines =
     resolvedVariant === 'B'
       ? [
-          'Template B: UGC realism. Use candid handheld framing and lived-in background details.',
-          'Prioritize natural expression, realistic eye contact, and subtle micro-movements.',
-          'Maintain continuity-safe composition suitable for frame-to-video generation.',
-        ]
+        'Template B: UGC realism. Use candid handheld framing and lived-in background details.',
+        'Prioritize natural expression, realistic eye contact, and subtle micro-movements.',
+        'Maintain continuity-safe composition suitable for frame-to-video generation.',
+      ]
       : [
-          'Template A: Cinematic realism. Use stable composition with balanced subject framing.',
-          'Prioritize lens realism, natural depth falloff, and high-fidelity texture detail.',
-          'Maintain continuity-safe composition suitable for frame-to-video generation.',
-        ];
+        'Template A: Cinematic realism. Use stable composition with balanced subject framing.',
+        'Prioritize lens realism, natural depth falloff, and high-fidelity texture detail.',
+        'Maintain continuity-safe composition suitable for frame-to-video generation.',
+      ];
   const promptText = [
     basePrompt,
     responseText ? `User clarification: ${responseText}` : '',
@@ -2588,10 +2588,10 @@ const generateFirstFrameImage = async ({
     built.promptText,
     strictReference
       ? [
-          'Strict reference mode: keep output highly similar to the attached reference image.',
-          'Preserve subject count (exactly one person), framing, and scene category.',
-          'Do not introduce extra people, meetings, or unrelated settings.',
-        ].join('\n')
+        'Strict reference mode: keep output highly similar to the attached reference image.',
+        'Preserve subject count (exactly one person), framing, and scene category.',
+        'Do not introduce extra people, meetings, or unrelated settings.',
+      ].join('\n')
       : '',
     mustKeepReferenceImage
       ? 'Use reference subject [1] as the same person identity and keep framing/background category close.'
@@ -2620,9 +2620,9 @@ const generateFirstFrameImage = async ({
     'image/jpeg';
   const referenceAsset = mustKeepReferenceImage
     ? await loadReferenceImageForAnalysis({
-        referenceImageUri: normalizedReferenceImageUri,
-        referenceImageMimeType: normalizedReferenceImageMimeType,
-      })
+      referenceImageUri: normalizedReferenceImageUri,
+      referenceImageMimeType: normalizedReferenceImageMimeType,
+    })
     : null;
   if (mustKeepReferenceImage && !referenceAsset?.buffer?.length) {
     throw new Error('Reference image is required, but it could not be loaded for strict first-frame generation.');
@@ -3231,7 +3231,7 @@ const estimateGenerationCredits = ({
   const ratioValue = String(ratio || '16:9').trim();
 
   const modelMultiplier =
-    modelValue === 'veo-3.1-generate-001' || modelValue === 'veo-3.1-generate-preview' ? 1.65 : 1;
+    modelValue === 'veo-3.1-generate-001' || modelValue === 'veo-3.1-generate-001' ? 1.65 : 1;
   const resolutionMultiplier =
     resolutionValue === '4k' ? 3.6 : resolutionValue === '1080p' ? 1.4 : 1;
   const ratioMultiplier = ratioValue === '9:16' ? 1.05 : 1;
@@ -3725,7 +3725,7 @@ const stitchVideoUrisInternal = async ({ videoUris = [], transition = 'cut', use
       transition: selectedTransition,
     };
   } finally {
-    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => { });
   }
 };
 
@@ -3845,7 +3845,7 @@ const executeWorkflowNode = async ({
       outputStorageUri: process.env.VERTEX_OUTPUT_GCS_URI,
       projectId: process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT,
       location: process.env.GCP_LOCATION || 'us-central1',
-      veoModelId: String(config.veoModelId || process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-generate-preview'),
+      veoModelId: String(config.veoModelId || process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-generate-001'),
       skillContext: '',
       memoryContext: '',
     });
@@ -5323,24 +5323,24 @@ app.post('/api/generate', requireApiAuth, enforceGeoBlockOnGenerate, async (req,
   const location = process.env.GCP_LOCATION || 'us-central1';
   const requestedVeoModel = String(model || '').trim();
   const allowedVeoModels = new Set([
-    'veo-3.1-generate-preview',
-    'veo-3.1-fast-generate-preview',
+    'veo-3.1-generate-001',
+    'veo-3.1-fast-generate-001',
     'veo-3.1-generate-001',
     'veo-3.1-fast-generate-001',
   ]);
-  const configuredDefaultVeoModel = String(process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-generate-preview').trim();
+  const configuredDefaultVeoModel = String(process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-generate-001').trim();
   const defaultVeoModel = allowedVeoModels.has(configuredDefaultVeoModel)
     ? configuredDefaultVeoModel
-    : 'veo-3.1-generate-preview';
+    : 'veo-3.1-generate-001';
   const requestedOrDefaultModel = allowedVeoModels.has(requestedVeoModel) ? requestedVeoModel : defaultVeoModel;
   const shouldForceQualityModel = shouldPrioritizeStudioAudioModel({
     prompt,
     userResponse,
     refinedPrompt,
   });
-  const veoModelId = shouldForceQualityModel ? 'veo-3.1-generate-preview' : requestedOrDefaultModel;
+  const veoModelId = shouldForceQualityModel ? 'veo-3.1-generate-001' : requestedOrDefaultModel;
   const modelAutoUpgradedForAudio =
-    shouldForceQualityModel && requestedOrDefaultModel !== 'veo-3.1-generate-preview';
+    shouldForceQualityModel && requestedOrDefaultModel !== 'veo-3.1-generate-001';
   const outputStorageUri = process.env.VERTEX_OUTPUT_GCS_URI;
 
   if (!projectId) {

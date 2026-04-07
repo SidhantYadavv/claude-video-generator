@@ -2376,8 +2376,8 @@ Rules:
                 : isDundasWorkflow
                     ? 'dundas_pro_workflow'
                     : includeCompetitorScan
-                    ? 'pro_competitor_grounded'
-                    : researchModeBase;
+                        ? 'pro_competitor_grounded'
+                        : researchModeBase;
 
             const researchResponse = await safeGenerate({
                 prompt: `You are a senior creative strategist.
@@ -2745,8 +2745,8 @@ Return strict JSON only:
             : isDundasWorkflow
                 ? 'dundas_pro_workflow'
                 : executionIncludeCompetitorScan
-                ? 'pro_competitor_grounded'
-                : researchModeBase;
+                    ? 'pro_competitor_grounded'
+                    : researchModeBase;
         const executionResearchNote = buildResearchNote({
             grounding: executionGroundingSummary,
             fastMode: disableResearch,
@@ -3160,8 +3160,8 @@ OUTPUT (strict JSON only, no markdown):
       ${speechStyleGuidance}
       Workflow-specific constraints:
       ${isDundasWorkflow
-            ? '- Use a believable human subject in a natural everyday setting. Keep POV and realism over glossy ad aesthetics.'
-            : '- No additional workflow constraints.'}
+                        ? '- Use a believable human subject in a natural everyday setting. Keep POV and realism over glossy ad aesthetics.'
+                        : '- No additional workflow constraints.'}
       
       Write a highly detailed, production-ready refined prompt for Veo 3.1.
       The refined prompt must follow the user refinement exactly and merge it with the original request.
@@ -3340,7 +3340,7 @@ Rewrite requirements:
         // Use defaults if hardcoded env vars are passed in input or available in process.env
         const finalProjectId = projectId || process.env.GCP_PROJECT_ID;
         const finalLocation = location || process.env.GCP_LOCATION || 'us-central1';
-        const finalModelId = veoModelId || process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-generate-preview';
+        const finalModelId = veoModelId || process.env.VERTEX_VEO_MODEL_ID || 'veo-3.1-generate-001';
 
         if (!finalProjectId) {
             throw new Error('Project ID is required.');

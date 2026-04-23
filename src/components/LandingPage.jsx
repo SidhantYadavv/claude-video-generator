@@ -374,7 +374,7 @@ const LandingPage = () => {
                 <div className="flex flex-col">
 
                     {/* Intro Feature — Full-Width Cinematic Layout */}
-                    <section ref={section1Ref} className="relative h-[175vh] w-full snap-start">
+                    <section ref={section1Ref} className="relative h-[350vh] w-full snap-start">
                         <div className="sticky top-0 flex h-screen w-full flex-col items-center justify-center overflow-hidden px-5 md:px-8">
                             {/* Centered headline text */}
                             <div className="relative z-20 flex flex-col items-center text-center gap-3 mb-6">
@@ -434,7 +434,7 @@ const LandingPage = () => {
                     </section>
 
                     {/* Feature 2: Questionnaire — 2x2 Video Grid Layout */}
-                    <section ref={section2Ref} className="relative h-[200vh] w-full snap-start">
+                    <section ref={section2Ref} className="relative h-[400vh] w-full snap-start">
                         <div className="sticky top-0 flex h-screen w-full flex-col items-center justify-center gap-5 px-5 md:px-8">
                             {/* Top caption */}
                             <div className="w-full text-center mb-2">

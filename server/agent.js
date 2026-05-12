@@ -3388,7 +3388,7 @@ Rewrite requirements:
             requestBody.parameters.resolution = resolution;
         }
 
-        const pollTimeoutMs = Number(process.env.VERTEX_POLL_TIMEOUT_MS || 240000);
+        const pollTimeoutMs = Number(process.env.VERTEX_POLL_TIMEOUT_MS || 1200000); // 20 minutes
         const pollIntervalMs = Number(process.env.VERTEX_POLL_INTERVAL_MS || 5000);
         const retryCountRaw = Number(process.env.VERTEX_INTERNAL_ERROR_RETRIES || 1);
         const maxInternalRetries = Math.max(

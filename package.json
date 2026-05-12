@@ -10,7 +10,7 @@
     "test": "node --test",
     "lint": "eslint .",
     "preview": "vite preview",
-    "dev:db": "cloud-sql-proxy --gcloud-auth --address 127.0.0.1 --port ${DB_PROXY_PORT:-5432} ${CLOUDSQL_INSTANCE_CONNECTION_NAME}",
+    "dev:db": "~/cloud-sql-proxy uwaterlooveo3:us-central1:veo-db-instance --address 127.0.0.1 --port 5432",
     "dev:backend": "./scripts/dev-backend.sh"
   },
   "dependencies": {
@@ -19,6 +19,8 @@
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "@ffprobe-installer/ffprobe": "^2.1.2",
     "@genkit-ai/vertexai": "^1.28.0",
     "@google-cloud/storage": "^7.16.0",
     "cors": "^2.8.5",

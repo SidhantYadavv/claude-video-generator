@@ -1,145 +1,106 @@
-# VEO App (Vertex + Stripe)
+# ClawdVideo: AI-Powered Video Generation Platform
 
-This app includes:
-- Vertex-powered generation flow (Gemini planning + Veo video generation)
-- Subscription enforcement and usage tracking in Postgres
-- Stripe subscription checkout + customer portal + webhook sync
+ClawdVideo is a production-ready web application designed for automated video creation and subscription-based service management. The platform integrates Google Vertex AI's state-of-the-art models for video generation and planning, combined with Stripe for robust monetization and Clerk for secure user authentication.
 
-## Pricing plans in DB
+---
 
-The backend seeds these plans in `plans`:
-- `free_trial` (default: one generation limit)
-- `starter`
-- `pro`
-- `business`
-- `uwaterloo_free` (special internal plan)
+## Core Features
 
-`subscription_usage` stores usage counters per active subscription period.
+- **Vertex AI Integration**: Utilizes Gemini for complex scene planning and Veo for high-fidelity video generation.
+- **Subscription Management**: Full-tier subscription enforcement including Free Trial, Starter, Pro, and Business plans.
+- **Usage Tracking**: Real-time monitoring of video generation limits persisted in a PostgreSQL database.
+- **Automated Billing**: Seamless checkout flows and customer portal integration via Stripe.
+- **Identity Management**: Secure user authentication and session handling powered by Clerk.
+- **Cloud Native Deployment**: Optimized for Google Cloud Platform with ready-to-use Dockerfiles and Cloud Build configurations.
 
-## Required environment variables
+---
 
-Set these on backend (`server/index.js`) runtime:
+## Technical Stack
 
+| Category | Technology |
+| :--- | :--- |
+| **Frontend** | React, Next.js, Tailwind CSS, Vite |
+| **Backend** | Node.js, Express |
+| **Artificial Intelligence** | Google Vertex AI (Gemini 2.0 Flash, Veo 3.1) |
+| **Database** | PostgreSQL |
+| **Authentication** | Clerk |
+| **Payments** | Stripe |
+| **Containerization** | Docker, Docker Compose |
+| **Deployment** | Google Cloud Build, Cloud Run |
+
+---
+
+## System Architecture
+
+The application is architected to handle complex asynchronous tasks and secure payment processing:
+
+1. **AI Generation Pipeline**:
+   - Gemini Planning: Parses user intent and generates detailed scene descriptions.
+   - Veo Generation: Converts descriptions into high-quality video assets.
+2. **Subscription & Usage Layer**:
+   - Backend seeds predefined plans in the database.
+   - Middleware validates user entitlements before initiating AI generation requests.
+   - Usage counters are updated atomically within subscription periods.
+3. **Infrastructure**:
+   - Dual Dockerization: Separate container configurations for frontend and backend services.
+   - Cloud SQL Proxy: Secure database connectivity for local development and cloud execution.
+
+---
+
+## Configuration Requirements
+
+The system requires several environment variables for full functionality across its integrated services:
+
+### Backend Configuration
+- `GCP_PROJECT_ID`: Google Cloud Project identifier.
+- `VERTEX_VEO_MODEL_ID`: Targeted model for video generation.
+- `DATABASE_URL`: PostgreSQL connection string.
+- `STRIPE_SECRET_KEY`: Private key for Stripe API interactions.
+- `CLERK_SECRET_KEY`: Private key for Clerk user management.
+
+### Frontend Configuration
+- `VITE_API_BASE_URL`: Endpoint for the backend API service.
+- `VITE_CLERK_PUBLISHABLE_KEY`: Public key for frontend authentication.
+- `VITE_CLERK_DOMAIN`: Custom domain for Clerk authentication services.
+
+---
+
+## Getting Started
+
+### Installation
 ```bash
-GCP_PROJECT_ID=uwaterlooveo3
-GCP_LOCATION=us-central1
-VERTEX_VEO_MODEL_ID=veo-3.1-fast-generate-001
-VERTEX_GEMINI_MODEL_ID=vertexai/gemini-2.0-flash
-VERTEX_GEMINI_INTENT_MODEL_ID=vertexai/gemini-2.0-flash
-VERTEX_GEMINI_ANALYSIS_MODEL_ID=vertexai/gemini-2.0-flash
+# Clone the repository
+git clone https://github.com/SidhantYadavv/claude-video-generator.git
+cd claude-video-generator
 
-DATABASE_URL=postgresql://...
-CLIENT_ORIGIN=https://your-frontend-domain
-CLERK_PUBLISHABLE_KEY=pk_live_...
-CLERK_SECRET_KEY=sk_live_...
-
-STRIPE_SECRET_KEY=sk_live_or_test_...
-STRIPE_WEBHOOK_SECRET=whsec_...
-STRIPE_PRICE_STARTER=price_...
-STRIPE_PRICE_PRO=price_...
-STRIPE_PRICE_BUSINESS=price_...
-STRIPE_SUCCESS_URL=https://your-frontend-domain/billing?status=success
-STRIPE_CANCEL_URL=https://your-frontend-domain/billing?status=cancel
-```
-
-Set these for frontend build/runtime:
-
-```bash
-VITE_API_BASE_URL=https://your-backend-domain
-VITE_CLERK_PUBLISHABLE_KEY=pk_live_...
-VITE_CLERK_DOMAIN=clerk.clawdvideo.com
-VITE_CLERK_PROXY_URL=
-```
-
-Optional plan tuning:
-
-```bash
-TRIAL_VIDEO_GENERATIONS_LIMIT=1
-STARTER_VIDEO_GENERATIONS_LIMIT=80
-PRO_VIDEO_GENERATIONS_LIMIT=400
-BUSINESS_VIDEO_GENERATIONS_LIMIT=1400
-STARTER_PRICE_CENTS=3900
-PRO_PRICE_CENTS=14900
-BUSINESS_PRICE_CENTS=39900
-```
-
-## Stripe setup (Dashboard)
-
-1. Create products and recurring monthly prices:
-   - Starter
-   - Pro
-   - Business
-2. Copy each Price ID (`price_...`) into:
-   - `STRIPE_PRICE_STARTER`
-   - `STRIPE_PRICE_PRO`
-   - `STRIPE_PRICE_BUSINESS`
-3. Create webhook endpoint:
-   - URL: `https://YOUR_BACKEND_DOMAIN/api/stripe/webhook`
-   - Events:
-     - `checkout.session.completed`
-     - `customer.subscription.created`
-     - `customer.subscription.updated`
-     - `customer.subscription.deleted`
-4. Copy webhook signing secret to `STRIPE_WEBHOOK_SECRET`.
-5. Set `STRIPE_SECRET_KEY` for the same account/mode (test vs live).
-6. Deploy backend.
-
-## Billing UI
-
-Protected route:
-- `/billing`
-
-Features:
-- List plans from `/api/plans`
-- Start checkout via `/api/billing/checkout-session`
-- Open Stripe portal via `/api/billing/portal-session`
-- Show current usage badge + plan status
-
-## Clerk production DNS (clawdvideo.com)
-
-Clerk custom domain records required:
-
-- `clerk.clawdvideo.com` -> `frontend-api.clerk.services` (CNAME)
-- `accounts.clawdvideo.com` -> `accounts.clerk.services` (CNAME)
-- `clkmail.clawdvideo.com` -> `mail.wbkm241kfe6f.clerk.services` (CNAME)
-- `clk._domainkey.clawdvideo.com` -> `dkim1.wbkm241kfe6f.clerk.services` (CNAME)
-- `clk2._domainkey.clawdvideo.com` -> `dkim2.wbkm241kfe6f.clerk.services` (CNAME)
-
-If your DNS is hosted in Cloud DNS, run:
-
-```bash
-ZONE_NAME=<your-zone-name> ./scripts/configure-clerk-production-dns.sh
-```
-
-Then click **Verify configuration** in Clerk dashboard.
-
-## Frontend build with Clerk custom domain
-
-When deploying frontend through Cloud Build, pass custom Clerk domain substitutions:
-
-```bash
-gcloud builds submit \
-  --project=uwaterlooveo3 \
-  --config=cloudbuild.frontend.yaml \
-  --substitutions=_REGION=us-central1,_REPO=veo-app,_IMAGE_TAG=$(date +%Y%m%d-%H%M%S),_VITE_API_BASE_URL=https://veo-backend-<hash>-uc.a.run.app,_VITE_CLERK_PUBLISHABLE_KEY=pk_live_...,_VITE_CLERK_DOMAIN=clerk.clawdvideo.com,_VITE_CLERK_PROXY_URL=
-```
-
-## Local development
-
-```bash
+# Install dependencies
 npm install
-npm run dev        # frontend
-npm run dev:server # backend
 ```
 
-For production env scaffolding, copy:
-
+### Local Development
+To launch the application in development mode:
 ```bash
-cp .env.production.example .env
+# Start the frontend
+npm run dev
+
+# Start the backend server
+npm run dev:server
 ```
 
-If stitching locally, install ffmpeg:
-
+### Production Build
+To generate a production-ready build of the frontend:
 ```bash
-brew install ffmpeg
+npm run build
 ```
+
+---
+
+## Deployment and Orchestration
+The project includes specialized scripts and configurations for GCP deployment:
+- `Dockerfile.backend` / `Dockerfile.frontend`: Multi-stage build configurations.
+- `cloudbuild.yaml`: Automated CI/CD pipelines for Google Cloud Build.
+- `nginx.conf`: Pre-configured server settings for static asset delivery.
+
+---
+
+Developed by Sidhant Yadav

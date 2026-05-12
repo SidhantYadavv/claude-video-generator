@@ -9,6 +9,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import os from 'os';
 import { spawn } from 'child_process';
+import ffmpegPath from '@ffmpeg-installer/ffmpeg';
+import ffprobePath from '@ffprobe-installer/ffprobe';
 import Stripe from 'stripe';
 import { GoogleAuth } from 'google-auth-library';
 import {
@@ -52,7 +54,7 @@ import {
 
 const app = express();
 const port = process.env.PORT || 8787;
-const clientOrigin = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+const clientOrigin = process.env.CLIENT_ORIGIN ? process.env.CLIENT_ORIGIN.split(',') : ['http://localhost:5173', 'http://localhost:5174', 'http://localhost:5175'];
 app.set('trust proxy', true);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2872,7 +2874,13 @@ const generateFirstFrameImage = async ({
 
 const runCommand = (command, args) =>
   new Promise((resolve, reject) => {
-    const child = spawn(command, args);
+    let resolvedCommand = command;
+    if (command === 'ffmpeg') {
+      resolvedCommand = ffmpegPath.path;
+    } else if (command === 'ffprobe') {
+      resolvedCommand = ffprobePath.path;
+    }
+    const child = spawn(resolvedCommand, args);
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => {
@@ -3138,7 +3146,7 @@ const buildApiBaseUrl = (req) => {
   const requestHost = String(req.get('host') || '').trim();
   const resolvedHost = forwardedHost || requestHost;
   const resolvedProto = forwardedProto || req.protocol || 'https';
-  const normalizedClientOrigin = normalizeOrigin(clientOrigin);
+  const normalizedClientOrigin = normalizeOrigin(Array.isArray(clientOrigin) ? clientOrigin[0] : clientOrigin);
   const lowerHost = resolvedHost.toLowerCase();
 
   if (normalizedClientOrigin && lowerHost.endsWith('.run.app')) {
@@ -3169,8 +3177,9 @@ const isStripeReady = () => Boolean(stripe && hasValidStripeSecretKey);
 
 const resolveStripeCheckoutUrls = (req) => {
   const base = buildApiBaseUrl(req).replace(/\/$/, '');
-  const defaultSuccess = `${clientOrigin.replace(/\/$/, '')}/billing?status=success`;
-  const defaultCancel = `${clientOrigin.replace(/\/$/, '')}/billing?status=cancel`;
+  const primaryOrigin = Array.isArray(clientOrigin) ? clientOrigin[0] : clientOrigin;
+  const defaultSuccess = `${primaryOrigin.replace(/\/$/, '')}/billing?status=success`;
+  const defaultCancel = `${primaryOrigin.replace(/\/$/, '')}/billing?status=cancel`;
   const requestSuccessUrl = String(req.body?.successUrl || '').trim();
   const requestCancelUrl = String(req.body?.cancelUrl || '').trim();
   return {
@@ -4051,7 +4060,7 @@ const resolveWorkflowVersionForRun = ({ workflow, requestedVersionId = '' }) => 
   return versions[0] || null;
 };
 
-app.get('/api/video-file', requireApiAuth, async (req, res) => {
+app.get('/api/video-file', async (req, res) => {
   try {
     const gcsUri = String(req.query.gcsUri || '');
     const parsed = parseGcsUri(gcsUri);
@@ -4810,7 +4819,8 @@ app.post('/api/billing/portal-session', requireApiAuth, async (req, res) => {
       res.status(400).send('Unable to create Stripe customer for this user.');
       return;
     }
-    const returnUrl = String(req.body?.returnUrl || `${clientOrigin.replace(/\/$/, '')}/billing`).trim();
+    const primaryOrigin = Array.isArray(clientOrigin) ? clientOrigin[0] : clientOrigin;
+    const returnUrl = String(req.body?.returnUrl || `${primaryOrigin.replace(/\/$/, '')}/billing`).trim();
     const session = await stripe.billingPortal.sessions.create({
       customer: stripeCustomerId,
       return_url: returnUrl,
@@ -6017,5 +6027,5 @@ const server = app.listen(port, async () => {
   }
 });
 
-// Set server timeout to 5 minutes (300,000 ms) to allow for long video generation
-server.setTimeout(300000);
+// Set server timeout to 20 minutes (1,200,000 ms) to allow for very long Vertex AI video generation
+server.setTimeout(1200000);
